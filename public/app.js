@@ -1182,7 +1182,7 @@ $("generateTtsBtn").addEventListener("click", async () => {
   if (timedLines) {
     for (const line of timedLines) {
       const last = timedGroups[timedGroups.length - 1];
-      if (last && last.text.length < 60 && line.start - last.start < 12) {
+      if (last && last.text.length + line.text.length <= 45 && line.start - last.start < 8) {
         last.text += ` ${line.text}`;
       } else {
         timedGroups.push({ start: line.start, text: line.text });
@@ -2497,21 +2497,41 @@ async function exportVideo() {
     const narrationRate = appliedPlaybackRate(currentSpeed(), state.narrationBakedSpeed);
     if (narrationSegmentBuffers.length) {
       // Each segment starts on its scene; gaps stay silent (original
-      // audio only), so voice/subtitles cannot drift into other scenes.
-      for (const seg of narrationSegmentBuffers) {
-        const when = startAt + (seg.start - trimStart) / videoRate;
+      // audio only). Segments must never overlap: a segment that runs
+      // long is sped up to fit before the next scene (capped), and the
+      // next segment never starts before the previous one has finished.
+      let prevEnd = startAt;
+      narrationSegmentBuffers.forEach((seg, i) => {
+        const sceneWhen = startAt + (seg.start - trimStart) / videoRate;
+        const next = narrationSegmentBuffers[i + 1];
+        const nextWhen = next
+          ? startAt + (next.start - trimStart) / videoRate
+          : Infinity;
+        const when = Math.max(sceneWhen, prevEnd);
+        const available = Number.isFinite(nextWhen)
+          ? Math.max(0.5, nextWhen - when)
+          : Infinity;
+        let rate = narrationRate;
+        const speechDuration = seg.buffer.duration / narrationRate;
+        if (speechDuration > available) {
+          rate = narrationRate * Math.min(speechDuration / available, 1.6);
+        }
         const src = actx.createBufferSource();
         src.buffer = seg.buffer;
-        src.playbackRate.value = narrationRate;
+        src.playbackRate.value = rate;
         src.connect(narrationGain);
         if (when >= startAt) {
           src.start(when);
+          prevEnd = when + seg.buffer.duration / rate;
         } else {
-          const offsetInBuffer = (startAt - when) * narrationRate;
-          if (offsetInBuffer < seg.buffer.duration) src.start(startAt, offsetInBuffer);
+          const offsetInBuffer = (startAt - when) * rate;
+          if (offsetInBuffer < seg.buffer.duration) {
+            src.start(startAt, offsetInBuffer);
+            prevEnd = startAt + (seg.buffer.duration - offsetInBuffer) / rate;
+          }
         }
         narrationSources.push(src);
-      }
+      });
     } else if (narrationBuffer) {
       narrationSource = actx.createBufferSource();
       narrationSource.buffer = narrationBuffer;
