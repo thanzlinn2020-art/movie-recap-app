@@ -281,3 +281,90 @@ export async function concatWavBlobs(blobs) {
   for (const blob of blobs) buffers.push(new Uint8Array(await blob.arrayBuffer()));
   return new Blob([concatWavBuffers(buffers)], { type: "audio/wav" });
 }
+
+/**
+ * Colour filters: single source of truth. The same CSS filter string is used
+ * for the preview element, the export canvas and the thumbnail canvas, so
+ * what the user sees is what gets rendered.
+ */
+export const FILTERS = {
+  original: "none",
+  warm: "sepia(0.35) saturate(1.3) hue-rotate(-8deg) brightness(1.05)",
+  cinematic: "contrast(1.15) saturate(0.85) brightness(0.95)",
+  bw: "grayscale(1)",
+  vivid: "saturate(1.6) contrast(1.12) brightness(1.04)",
+  cool: "saturate(1.1) hue-rotate(12deg) brightness(1.02) contrast(1.05)",
+  vintage: "sepia(0.55) contrast(0.92) brightness(1.06) saturate(0.8)",
+  bright: "brightness(1.18) contrast(0.98) saturate(1.08)",
+  moody: "brightness(0.82) contrast(1.22) saturate(0.82)",
+  rose: "sepia(0.28) hue-rotate(-18deg) saturate(1.35) brightness(1.06)",
+  tealOrange: "contrast(1.18) saturate(1.28) hue-rotate(-6deg) brightness(1.0)",
+};
+
+/**
+ * Effective narration duration after speed adjustment.
+ * `sliderSpeed` is the user's chosen speed; `bakedSpeed` is the speed already
+ * baked into the audio file at generation time (Edge/Gemini TTS), or 1 for an
+ * uploaded narration. Only the ratio slider/baked is applied on top, so speed
+ * is never double-applied.
+ */
+export function effectiveDuration(duration, sliderSpeed, bakedSpeed = 1) {
+  const d = Number(duration) || 0;
+  const slider = clamp(Number(sliderSpeed) || 1, 0.7, 1.5);
+  const baked = clamp(Number(bakedSpeed) || 1, 0.7, 1.5);
+  return d > 0 ? (d * baked) / slider : 0;
+}
+
+/** Playback rate to apply on top of the baked-in speed. */
+export function appliedPlaybackRate(sliderSpeed, bakedSpeed = 1) {
+  const slider = clamp(Number(sliderSpeed) || 1, 0.7, 1.5);
+  const baked = clamp(Number(bakedSpeed) || 1, 0.7, 1.5);
+  return slider / baked;
+}
+
+/**
+ * Speed that makes the narration fit the clip/segment duration.
+ * Rounded to the slider's 0.05 step and clamped to 0.70–1.50.
+ */
+export function autoFitSpeed(narrationDuration, clipDuration, bakedSpeed = 1) {
+  const narration = Number(narrationDuration) || 0;
+  const clip = Number(clipDuration) || 0;
+  if (narration <= 0 || clip <= 0) return 1;
+  const baked = clamp(Number(bakedSpeed) || 1, 0.7, 1.5);
+  const raw = (baked * narration) / clip;
+  return Math.round(clamp(Math.round(raw / 0.05) * 0.05, 0.7, 1.5) * 100) / 100;
+}
+
+/**
+ * Concatenate same-format MP3 buffers by byte concatenation. MP3 is a frame
+ * stream, so joining complete same-format files this way plays correctly in
+ * browsers and editors.
+ */
+export function concatMp3Buffers(buffers) {
+  if (!buffers?.length) throw new Error("no-mp3-buffers");
+  const parts = buffers.map((b) => (b instanceof Uint8Array ? b : new Uint8Array(b)));
+  const total = parts.reduce((sum, p) => sum + p.length, 0);
+  const out = new Uint8Array(total);
+  let cursor = 0;
+  for (const part of parts) {
+    out.set(part, cursor);
+    cursor += part.length;
+  }
+  return out;
+}
+
+/**
+ * Concatenate TTS chunk Blobs into one narration Blob.
+ * MP3 chunks (Edge voices) join by bytes; WAV chunks (Gemini) join by PCM.
+ */
+export async function concatAudioBlobs(blobs) {
+  if (!blobs?.length) throw new Error("no-audio-blobs");
+  if (blobs.length === 1) return blobs[0];
+  const type = blobs[0].type || "";
+  if (type.includes("mpeg") || type.includes("mp3")) {
+    const buffers = [];
+    for (const blob of blobs) buffers.push(new Uint8Array(await blob.arrayBuffer()));
+    return new Blob([concatMp3Buffers(buffers)], { type: "audio/mpeg" });
+  }
+  return concatWavBlobs(blobs);
+}

@@ -43,3 +43,37 @@ test("getGeminiKeys dedupes preserving first occurrence", () => {
     ["a", "b", "c"],
   );
 });
+
+import { getKeys, getGroqKeys, getAssemblyKeys } from "../api/_lib.js";
+
+test("getKeys works for Groq prefix with numbered keys up to _5", () => {
+  assert.deepEqual(
+    getGroqKeys({
+      GROQ_API_KEYS: "g1,g2",
+      GROQ_API_KEY: "g3",
+      GROQ_API_KEY_2: "g4",
+      GROQ_API_KEY_5: "g5",
+      GROQ_API_KEY_6: "ignored",
+    }),
+    ["g1", "g2", "g3", "g4", "g5"],
+  );
+  assert.deepEqual(getGroqKeys({}), []);
+});
+
+test("getKeys works for AssemblyAI prefix and dedupes", () => {
+  assert.deepEqual(
+    getAssemblyKeys({
+      ASSEMBLYAI_API_KEY: "a1",
+      ASSEMBLYAI_API_KEYS: "a1,a2",
+      ASSEMBLYAI_API_KEY_3: "a3",
+    }),
+    ["a1", "a2", "a3"],
+  );
+});
+
+test("getKeys generic prefix does not leak other providers", () => {
+  assert.deepEqual(
+    getKeys({ GEMINI_API_KEY: "x", GROQ_API_KEY: "y" }, "GROQ", 5),
+    ["y"],
+  );
+});

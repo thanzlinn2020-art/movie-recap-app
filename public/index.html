@@ -10,7 +10,7 @@
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Myanmar:wght@400;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Myanmar:wght@400;600;700;800&family=Noto+Serif+Myanmar:wght@400;600;700;800&family=Padauk:wght@400;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
@@ -95,11 +95,11 @@
 
     <div class="notice">
       <p><strong>AI ဆီ ပို့ခင် သိထားရမယ့်အချက်</strong></p>
-      <p>မူရင်းဗီဒီယိုအပြည့်အစုံကို မပို့ပါဘူး။ ရွေးထားတဲ့ အပိုင်းထဲက ပုံ အများဆုံး ၈ ပုံနဲ့ အဲဒီအပိုင်းရဲ့ ထုတ်ယူထားတဲ့ အသံဖိုင်ကိုပဲ ဒီ website ရဲ့ ဆာဗာကတစ်ဆင့် Gemini AI ဆီ ပို့မှာပါ။ ဆာဗာမှာ ဘာမှ သိမ်းမထားပါဘူး။</p>
+      <p>မူရင်းဗီဒီယိုအပြည့်အစုံကို မပို့ပါဘူး။ ရွေးထားတဲ့ အပိုင်းထဲက ပုံ အများဆုံး ၈ ပုံနဲ့ အဲဒီအပိုင်းရဲ့ ထုတ်ယူထားတဲ့ အသံဖိုင်ကိုပဲ ဒီ website ရဲ့ ဆာဗာကတစ်ဆင့် ပို့မှာပါ။ Groq / AssemblyAI key ထည့်ထားရင် အသံကို အဲဒီ ဝန်ဆောင်မှုဆီ အရင် ပို့ပြီး စာသားပြောင်းကာ၊ ရလာတဲ့ စာသားနဲ့ ပုံတွေကို Gemini AI ဆီ ပို့ပါမယ်။ Key မထည့်ထားရင် အသံနဲ့ ပုံတွေကို Gemini AI ဆီ တိုက်ရိုက် ပို့ပါမယ်။ ဆာဗာမှာ ဘာမှ သိမ်းမထားပါဘူး။</p>
       <p>Gemini ရဲ့ free quota ထဲက ကုန်နိုင်ပြီး Google billing ဖွင့်ထားရင် ကုန်ကျစရိတ် ရှိနိုင်ပါတယ်။ API key ကို browser ထဲ ထည့်စရာ မလိုပါဘူး။</p>
       <label class="check-row">
         <input type="checkbox" id="scriptConsent">
-        <span>နားလည်ပါတယ်၊ ပုံနဲ့ အသံကို Gemini AI ဆီ ပို့ခွင့်ပြုပါတယ်</span>
+        <span>နားလည်ပါတယ်၊ ပုံနဲ့ အသံကို Groq / AssemblyAI / Gemini AI ဆီ ပို့ခွင့်ပြုပါတယ်</span>
       </label>
     </div>
 
@@ -124,16 +124,36 @@
   <section id="step3" class="panel" aria-labelledby="step3Title" hidden>
     <h2 id="step3Title">အသံထုတ်မယ်</h2>
 
+    <h3>အသံ ရွေးချယ်ရန်</h3>
     <label class="field-label" for="voiceSelect">AI အသံ ရွေးပါ</label>
     <select id="voiceSelect">
-      <option value="Kore">Kore — ရှင်းလင်းတဲ့ အသံ</option>
-      <option value="Puck">Puck — လန်းဆန်းတဲ့ အသံ</option>
-      <option value="Aoede">Aoede — နူးညံ့တဲ့ အသံ</option>
-      <option value="Charon">Charon — နက်ရှိုင်းတဲ့ အသံ</option>
+      <optgroup label="အခမဲ့ မြန်မာအသံ (Microsoft Edge)">
+        <option value="edge:Thiha" selected>သီဟ — အမျိုးသား အသံ (အခမဲ့)</option>
+        <option value="edge:Nilar">နီလာ — အမျိုးသမီး အသံ (အခမဲ့)</option>
+      </optgroup>
+      <optgroup label="Gemini AI အသံ">
+        <option value="gemini:Kore">Kore — ရှင်းလင်းတဲ့ အသံ</option>
+        <option value="gemini:Puck">Puck — လန်းဆန်းတဲ့ အသံ</option>
+        <option value="gemini:Aoede">Aoede — နူးညံ့တဲ့ အသံ</option>
+        <option value="gemini:Charon">Charon — နက်ရှိုင်းတဲ့ အသံ</option>
+      </optgroup>
     </select>
+    <p class="info">သီဟနဲ့ နီလာက အခမဲ့ အသံတွေပါ။ တရားဝင် ဝန်ဆောင်မှု မဟုတ်လို့ တစ်ချိန်ချိန်မှာ ရပ်သွားနိုင်ပါတယ်။ မရရင် Gemini အသံကို သုံးနိုင်ပါတယ်။</p>
+
+    <h3>အသံ အမြန်နှုန်း</h3>
+    <label class="field-label" for="speedRange">အမြန်နှုန်း <span id="speedVal" class="info"></span></label>
+    <input id="speedRange" type="range" min="0.7" max="1.5" step="0.05" value="1">
+    <div class="row-between">
+      <span class="info">နှေး 0.70×</span>
+      <span class="info">ပုံမှန် 1.00×</span>
+      <span class="info">မြန် 1.50×</span>
+    </div>
+    <button type="button" id="autoFitSpeedBtn" class="btn btn-ghost btn-block">clip ကြာချိန်နဲ့ ကိုက်အောင် အလိုအလျောက် ညှိမယ်</button>
+    <p id="speedInfo" class="info" aria-live="polite"></p>
+    <p class="info">အသံထုတ်ပြီးမှ အမြန်နှုန်း ပြောင်းရင် ဗီဒီယိုထုတ်တဲ့အခါ အဲဒီနှုန်းအတိုင်း ချိန်ပေးပါမယ်။ ဒေါင်းလုဒ်လုပ်တဲ့ အသံဖိုင်ကတော့ မူရင်းနှုန်းအတိုင်းပဲ ဖြစ်ပါတယ်။</p>
 
     <div class="notice">
-      <p>စာသားကိုပဲ Gemini AI ဆီ ပို့ပြီး အသံထုတ်မှာပါ။ free quota ကုန်နိုင်ပြီး billing ဖွင့်ထားရင် ကုန်ကျစရိတ် ရှိနိုင်ပါတယ်။</p>
+      <p>စာသားကိုပဲ ပို့ပြီး အသံထုတ်မှာပါ။ သီဟ/နီလာ ရွေးရင် Microsoft Edge အခမဲ့ ဝန်ဆောင်မှုဆီ၊ Gemini အသံ ရွေးရင် Gemini AI ဆီ ပို့ပါမယ်။ Gemini ဆိုရင် free quota ကုန်နိုင်ပြီး billing ဖွင့်ထားရင် ကုန်ကျစရိတ် ရှိနိုင်ပါတယ်။</p>
       <label class="check-row">
         <input type="checkbox" id="ttsConsent">
         <span>နားလည်ပါတယ်၊ AI အသံ ထုတ်ခွင့်ပြုပါတယ်</span>
@@ -175,6 +195,7 @@
       <div id="blurOverlay" class="blur-overlay" aria-label="ဝေဝါးကွက် ဆွဲရန် နေရာ">
         <div id="blurRect" class="blur-rect" hidden></div>
       </div>
+      <div id="subtitlePreview" class="subtitle-preview" aria-hidden="true"></div>
     </div>
     <div class="row-between">
       <button type="button" id="playTrimBtn" class="btn btn-small">▶ ဖြတ်ထားတဲ့ အပိုင်း ကြည့်မယ်</button>
@@ -188,11 +209,25 @@
     <input id="trimEnd" type="range" min="0" max="60" step="0.1" value="60">
     <p id="trimInfo" class="info"></p>
 
-    <label class="field-label" for="filterSelect">အရောင် ပုံစံ</label>
+    <h3>ဗီဒီယို ပုံစံ</h3>
+    <label class="check-row">
+      <input type="checkbox" id="flipToggle">
+      <span>ဗီဒီယိုကို ဘယ်ညာ ပြောင်းပြန် (flip) လုပ်မယ်</span>
+    </label>
+    <p class="info">Flip လုပ်ရင် မူရင်းနဲ့ ပုံစံကွဲသွားပေမယ့် မူပိုင်ခွင့် လုံခြုံတယ်လို့ အာမမခံနိုင်ပါဘူး။ ကိုယ်ပိုင်ဖန်တီးမှု ထည့်တာက အကောင်းဆုံးပါ။</p>
+
+    <label class="field-label" for="filterSelect">အရောင် ပုံစံ (colour filter)</label>
     <select id="filterSelect">
       <option value="original">မူရင်း</option>
       <option value="warm">နွေးထွေးသော</option>
       <option value="cinematic">ရုပ်ရှင်ဆန်သော</option>
+      <option value="vivid">တောက်ပသော</option>
+      <option value="cool">အေးမြသော</option>
+      <option value="vintage">ရှေးဟောင်းဆန်သော</option>
+      <option value="bright">လင်းလက်သော</option>
+      <option value="moody">မှောင်မိုက်ဆန်သော</option>
+      <option value="rose">ပန်းရောင်သန်းသော</option>
+      <option value="tealOrange">Teal &amp; Orange (ရုပ်ရှင် အရောင်)</option>
       <option value="bw">အဖြူအမည်း</option>
     </select>
 
@@ -207,6 +242,40 @@
     <input id="originalVolume" type="range" min="0" max="100" step="1" value="20">
     <label class="field-label" for="narrationVolume">ဇာတ်လမ်းပြောအသံ အတိုးအကျယ် <span id="narrationVolumeVal" class="info"></span></label>
     <input id="narrationVolume" type="range" min="0" max="100" step="1" value="100">
+
+    <h3>စာတန်းထိုး ပုံစံ</h3>
+    <label class="field-label" for="fontFamilySelect">Font ပုံစံ</label>
+    <select id="fontFamilySelect">
+      <option value="Noto Sans Myanmar">Noto Sans Myanmar — သန့်ရှင်း ခေတ်မီ</option>
+      <option value="Noto Serif Myanmar">Noto Serif Myanmar — ရိုးရာ ဆန်သော</option>
+      <option value="Padauk">Padauk — ဖတ်ရလွယ်သော</option>
+    </select>
+    <label class="field-label" for="fontSizeRange">စာလုံး အရွယ် <span id="fontSizeVal" class="info"></span></label>
+    <input id="fontSizeRange" type="range" min="70" max="160" step="5" value="100">
+    <label class="field-label" for="fontColorSelect">စာလုံး အရောင်</label>
+    <select id="fontColorSelect">
+      <option value="#ffffff">အဖြူ</option>
+      <option value="#ffe45e">အဝါ တောက်ပ</option>
+      <option value="#d4af37">ရွှေရောင်</option>
+      <option value="#7dffb2">အစိမ်း တောက်ပ</option>
+      <option value="#ffb3d9">ပန်းရောင်</option>
+      <option value="#111111">အမည်း</option>
+    </select>
+    <label class="field-label" for="subtitlePositionSelect">စာတန်းထိုး နေရာ</label>
+    <select id="subtitlePositionSelect">
+      <option value="bottom" selected>အောက်</option>
+      <option value="middle">အလယ်</option>
+      <option value="top">အပေါ်</option>
+    </select>
+    <label class="check-row">
+      <input type="checkbox" id="subtitleOutline" checked>
+      <span>စာလုံး အနားသတ် (outline) ထည့်မယ်</span>
+    </label>
+    <label class="check-row">
+      <input type="checkbox" id="subtitleBackground" checked>
+      <span>စာတန်းထိုး နောက်ခံ အမည်း ထည့်မယ်</span>
+    </label>
+    <p class="info">အပေါ်က ဗီဒီယိုပေါ်မှာ စာတန်းထိုး နမူနာ မြင်ရပါမယ်။ Font ပုံစံက Thumbnail မှာလည်း သုံးပါမယ်။</p>
 
     <label class="check-row">
       <input type="checkbox" id="burnSubtitles" checked>
@@ -231,6 +300,26 @@
       <button type="button" id="retryExportBtn" class="btn btn-ghost btn-block">ဗီဒီယို ထပ်ထုတ်မယ်</button>
     </div>
 
+    <h3>Thumbnail ထုတ်မယ်</h3>
+    <p class="info">အပေါ်က ဗီဒီယိုကို လိုချင်တဲ့ နေရာအထိ ရွှေ့ထားပြီး ခလုတ်နှိပ်ရင် အဲဒီပုံနဲ့ Thumbnail ထုတ်ပေးပါမယ်။ Flip နဲ့ colour filter လည်း ပါပါမယ်။</p>
+    <label class="field-label" for="thumbnailTitle">Thumbnail ခေါင်းစဉ် စာသား</label>
+    <input id="thumbnailTitle" type="text" maxlength="120" placeholder="ဥပမာ — ဇာတ်လမ်း အပိုင်း ၁">
+    <label class="field-label" for="thumbnailSizeSelect">Thumbnail အရွယ်</label>
+    <select id="thumbnailSizeSelect">
+      <option value="1280x720">1280 × 720 (YouTube ပုံစံ အလျားလိုက်)</option>
+      <option value="1080x1920">1080 × 1920 (TikTok cover ပုံစံ ဒေါင်လိုက်)</option>
+    </select>
+    <label class="check-row">
+      <input type="checkbox" id="thumbnailGradient" checked>
+      <span>အောက်ဘက် အမှောင် gradient ထည့်မယ် (စာသား ဖတ်ရလွယ်အောင်)</span>
+    </label>
+    <button type="button" id="makeThumbnailBtn" class="btn btn-ghost btn-block">လက်ရှိပုံကို သုံးပြီး Thumbnail ထုတ်မယ်</button>
+    <div id="thumbnailWrap" hidden>
+      <img id="thumbnailPreview" alt="Thumbnail နမူနာ" class="thumbnail-preview">
+      <p id="thumbnailInfo" class="info"></p>
+      <button type="button" id="downloadThumbnailBtn" class="btn btn-primary btn-block">Thumbnail ဒေါင်းလုဒ်လုပ်မယ်</button>
+    </div>
+
     <div class="nav-row">
       <button type="button" class="btn btn-ghost" data-back="3">← နောက်ပြန်</button>
       <button type="button" id="restartBtn" class="btn btn-ghost">အသစ်စမယ်</button>
@@ -239,7 +328,7 @@
 </main>
 
 <footer class="app-footer">
-  <p>မူရင်းဗီဒီယိုက ဖုန်းပေါ်မှာပဲ ရှိပါတယ်။ AI သုံးချိန်မှသာ ပုံ၊ အသံ၊ စာသားကို Gemini ဆီ ပို့ပါတယ်။</p>
+  <p>မူရင်းဗီဒီယိုက ဖုန်းပေါ်မှာပဲ ရှိပါတယ်။ AI သုံးချိန်မှသာ ပုံ၊ အသံ၊ စာသားကို Groq / AssemblyAI / Gemini / Microsoft Edge ဆီ ပို့ပါတယ်။</p>
 </footer>
 
 <script type="module" src="/app.js"></script>

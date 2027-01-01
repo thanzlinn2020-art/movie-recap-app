@@ -120,3 +120,65 @@ test("concatWavBuffers rejects mismatched sample rates", () => {
   assert.throws(() => concatWavBuffers([a, b]), /wav-format-mismatch/);
   assert.throws(() => concatWavBuffers([]), /no-wav-buffers/);
 });
+
+import {
+  FILTERS, effectiveDuration, appliedPlaybackRate, autoFitSpeed,
+  concatMp3Buffers, concatAudioBlobs,
+} from "../public/utils.js";
+
+test("FILTERS has original plus professional colour filters", () => {
+  for (const name of [
+    "original", "warm", "cinematic", "bw", "vivid", "cool",
+    "vintage", "bright", "moody", "rose", "tealOrange",
+  ]) {
+    assert.equal(typeof FILTERS[name], "string", name);
+    assert.ok(FILTERS[name].length > 0, name);
+  }
+  assert.equal(FILTERS.original, "none");
+});
+
+test("effectiveDuration applies only the un-baked speed ratio", () => {
+  assert.equal(effectiveDuration(60, 1, 1), 60);
+  assert.equal(effectiveDuration(60, 1.2, 1), 50);
+  // Speed already baked at generation: same slider value = no change.
+  assert.equal(effectiveDuration(50, 1.2, 1.2), 50);
+  // Slider moved after generation: only the ratio applies.
+  assert.ok(Math.abs(effectiveDuration(50, 1.5, 1.2) - 40) < 1e-9);
+  assert.equal(effectiveDuration(0, 1.2, 1), 0);
+});
+
+test("appliedPlaybackRate is slider divided by baked speed", () => {
+  assert.equal(appliedPlaybackRate(1, 1), 1);
+  assert.ok(Math.abs(appliedPlaybackRate(1.5, 1.2) - 1.25) < 1e-9);
+  assert.equal(appliedPlaybackRate(9, 1), 1.5); // clamped
+});
+
+test("autoFitSpeed fits narration to clip within 0.70-1.50", () => {
+  assert.equal(autoFitSpeed(60, 60), 1);
+  assert.equal(autoFitSpeed(72, 60), 1.2);
+  assert.equal(autoFitSpeed(42, 60), 0.7);
+  assert.equal(autoFitSpeed(120, 60), 1.5); // clamped
+  assert.equal(autoFitSpeed(30, 60), 0.7); // clamped low
+  assert.equal(autoFitSpeed(0, 60), 1);
+  // Already baked at 1.2x: fitting needs slider = baked * narration / clip.
+  assert.equal(autoFitSpeed(50, 60, 1.2), 1);
+});
+
+test("concatMp3Buffers joins bytes in order", () => {
+  const out = concatMp3Buffers([
+    new Uint8Array([0xff, 0xfb, 1]),
+    new Uint8Array([2, 3]),
+    new Uint8Array([4]),
+  ]);
+  assert.deepEqual([...out], [0xff, 0xfb, 1, 2, 3, 4]);
+  assert.throws(() => concatMp3Buffers([]));
+});
+
+test("concatAudioBlobs joins mp3 chunks by bytes", async () => {
+  const blob = await concatAudioBlobs([
+    new Blob([new Uint8Array([1, 2])], { type: "audio/mpeg" }),
+    new Blob([new Uint8Array([3])], { type: "audio/mpeg" }),
+  ]);
+  assert.equal(blob.type, "audio/mpeg");
+  assert.deepEqual([...new Uint8Array(await blob.arrayBuffer())], [1, 2, 3]);
+});

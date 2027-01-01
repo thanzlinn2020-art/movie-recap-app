@@ -1,7 +1,8 @@
 import {
   formatBytes, formatDuration, buildSrt, cueTimeline,
   estimateNarrationSeconds, encodeWav, bytesToBase64, clamp,
-  splitTextChunks, concatWavBlobs,
+  splitTextChunks, concatAudioBlobs, FILTERS,
+  effectiveDuration, appliedPlaybackRate, autoFitSpeed,
 } from "./utils.js";
 
 const $ = (id) => document.getElementById(id);
@@ -14,13 +15,6 @@ const MAX_NARRATION_BYTES = 100 * 1024 * 1024;
 const MAX_SCRIPT_CHARS = 10000;
 const TTS_CHUNK_CHARS = 1200;
 const MAX_PAYLOAD_CHARS = 3_700_000; // safely under Vercel's 4.5 MB body cap
-
-const FILTERS = {
-  original: "none",
-  warm: "sepia(0.35) saturate(1.3) hue-rotate(-8deg) brightness(1.05)",
-  cinematic: "contrast(1.15) saturate(0.85) brightness(0.95)",
-  bw: "grayscale(1)",
-};
 
 const state = {
   step: 1,
@@ -38,6 +32,11 @@ const state = {
   narrationDuration: 0,
   narrationName: "narration.wav",
   narrationIsAi: false,
+  narrationBakedSpeed: 1, // speed already baked into the narration file
+  narrationSpeedApplied: false, // true when generation baked the slider speed
+  flip: false,
+  thumbnailBlob: null,
+  thumbnailUrl: null,
   blurRect: null, // normalized {x, y, w, h} relative to video content box
   drawingBlur: false,
   resultBlob: null,
@@ -88,6 +87,7 @@ function applySegment(index) {
   $("trimEnd").value = String(segmentLength());
   const preview = $("videoPreview");
   if (preview.src) preview.currentTime = state.segmentStart;
+  if (typeof refreshSpeedInfo === "function") refreshSpeedInfo();
 }
 function clearPartWork() {
   $("scriptText").value = "";
@@ -96,6 +96,12 @@ function clearPartWork() {
   state.narrationBlob = null;
   state.narrationUrl = null;
   state.narrationDuration = 0;
+  state.narrationBakedSpeed = 1;
+  state.narrationSpeedApplied = false;
+  if (state.thumbnailUrl) URL.revokeObjectURL(state.thumbnailUrl);
+  state.thumbnailBlob = null;
+  state.thumbnailUrl = null;
+  $("thumbnailWrap").hidden = true;
   state.resultBlob = null;
   state.resultUrl = null;
   $("narrationWrap").hidden = true;
@@ -151,6 +157,7 @@ function goToStep(step) {
     btn.classList.toggle("done", n < step);
     btn.disabled = !canGoTo(n) && n !== step;
   });
+  if (step === 3) refreshSpeedInfo();
   if (step === 4) setupEditStep();
   clearStatus();
   window.scrollTo({ top: 0, behavior: "smooth" });
@@ -181,7 +188,10 @@ function refreshButtons() {
 }
 $("scriptConsent").addEventListener("change", refreshButtons);
 $("ttsConsent").addEventListener("change", refreshButtons);
-$("scriptText").addEventListener("input", refreshButtons);
+$("scriptText").addEventListener("input", () => {
+  refreshButtons();
+  updateSubtitlePreview();
+});
 
 // ---------- step 1: video ----------
 function loadVideoMetadata(url) {
@@ -511,10 +521,35 @@ $("generateScriptBtn").addEventListener("click", async () => {
       }
     }
 
-    let payload = { mode, consent: true, frames, audio };
+    // Fast path: Groq/AssemblyAI transcription first (when keys are set on
+    // the server), then Gemini writes from transcript + frames. Any failure
+    // falls back to sending the audio to Gemini directly, as before.
+    let transcript = null;
+    let transcriptProvider = null;
+    if (audio) {
+      try {
+        showStatus("Groq/AssemblyAI နဲ့ အသံကို စာသားပြောင်းနေပါတယ်…", "info", true);
+        const tRes = await fetch("/api/transcribe", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ consent: true, audio }),
+        });
+        const tData = await tRes.json().catch(() => null);
+        if (tRes.ok && tData?.transcript) {
+          transcript = tData.transcript;
+          transcriptProvider = tData.provider;
+        }
+      } catch { /* fall back to Gemini audio path */ }
+    }
+
+    let payload = transcript
+      ? { mode, consent: true, frames, transcript }
+      : { mode, consent: true, frames, audio };
     while (JSON.stringify(payload).length > MAX_PAYLOAD_CHARS && frames.length > 2) {
       frames.splice(Math.floor(frames.length / 2), 1);
-      payload = { mode, consent: true, frames, audio };
+      payload = transcript
+        ? { mode, consent: true, frames, transcript }
+        : { mode, consent: true, frames, audio };
     }
     if (JSON.stringify(payload).length > MAX_PAYLOAD_CHARS) {
       showStatus("ပို့မယ့် အချက်အလက် ကြီးလွန်းနေပါတယ်။ ထပ်စမ်းကြည့်ပါ။", "error");
@@ -532,7 +567,12 @@ $("generateScriptBtn").addEventListener("click", async () => {
       throw new Error(data?.error || "AI က စာသား မထုတ်ပေးနိုင်ခဲ့ပါဘူး။ ထပ်စမ်းကြည့်ပါ။");
     }
     $("scriptText").value = data.script;
-    showStatus("စာသား ရပါပြီ။ သေချာ စစ်ပြီး ပြင်ချင်တာ ပြင်ပေးပါ။ အသံကို အလိုအလျောက် မထုတ်ထားပါဘူး။", "ok");
+    const pathNote = transcriptProvider === "groq"
+      ? "Groq နဲ့ အသံကို စာသားပြောင်းပြီး Gemini က ရေးပေးတာပါ။ "
+      : transcriptProvider === "assemblyai"
+        ? "AssemblyAI နဲ့ အသံကို စာသားပြောင်းပြီး Gemini က ရေးပေးတာပါ။ "
+        : "";
+    showStatus(`${pathNote}စာသား ရပါပြီ။ သေချာ စစ်ပြီး ပြင်ချင်တာ ပြင်ပေးပါ။ အသံကို အလိုအလျောက် မထုတ်ထားပါဘူး။`, "ok");
   } catch (err) {
     showStatus(`${err.message || "အဆင်မပြေဖြစ်သွားပါတယ်။"} ခလုတ်ကို ထပ်နှိပ်ပြီး ပြန်စမ်းနိုင်ပါတယ်။`, "error");
   } finally {
@@ -557,8 +597,8 @@ function currentSrt() {
   const script = $("scriptText").value.trim();
   if (!script) return null;
   const duration = state.narrationDuration > 0
-    ? state.narrationDuration
-    : estimateNarrationSeconds(script);
+    ? effectiveDuration(state.narrationDuration, currentSpeed(), state.narrationBakedSpeed)
+    : estimateNarrationSeconds(script) / currentSpeed();
   return buildSrt(script, duration);
 }
 function downloadSrt() {
@@ -583,6 +623,60 @@ function downloadNarration() {
 $("downloadNarrationBtn").addEventListener("click", downloadNarration);
 $("downloadNarrationBtn2").addEventListener("click", downloadNarration);
 
+
+// ---------- narration speed ----------
+function currentSpeed() {
+  return clamp(Number($("speedRange").value) || 1, 0.7, 1.5);
+}
+function narrationEffectiveDuration() {
+  return effectiveDuration(state.narrationDuration, currentSpeed(), state.narrationBakedSpeed);
+}
+function refreshSpeedInfo() {
+  const speed = currentSpeed();
+  $("speedVal").textContent = `(${speed.toFixed(2)}×)`;
+  const player = $("narrationPlayer");
+  const rate = appliedPlaybackRate(speed, state.narrationBakedSpeed);
+  player.playbackRate = rate;
+  if ("preservesPitch" in player) player.preservesPitch = true;
+  if (state.narrationDuration > 0) {
+    const eff = narrationEffectiveDuration();
+    const clip = segmentLength();
+    $("speedInfo").textContent =
+      `အသံ ကြာချိန် ${formatDuration(state.narrationDuration)} → အမြန်နှုန်း ${speed.toFixed(2)}× နဲ့ ` +
+      `${formatDuration(eff)} ဖြစ်ပါမယ်။ ${partLabel()} ကြာချိန်က ${formatDuration(clip)} ပါ။` +
+      (Math.abs(eff - clip) <= 1 ? " ကိုက်ညီနေပါပြီ။" : "");
+    $("narrationInfo").textContent =
+      `ကြာချိန် ${formatDuration(state.narrationDuration)} · ${formatBytes(state.narrationBlob?.size || 0)}` +
+      (rate !== 1 ? ` · ဗီဒီယိုထဲမှာ ${formatDuration(eff)} ဖြစ်အောင် ချိန်ပေးပါမယ်` : "");
+  } else {
+    $("speedInfo").textContent =
+      `အသံ ထုတ်တဲ့အခါ ${speed.toFixed(2)}× နှုန်းနဲ့ ထုတ်ပေးပါမယ်။ ` +
+      `${partLabel()} ကြာချိန်က ${formatDuration(segmentLength())} ပါ။`;
+  }
+  refreshTrimLabels();
+}
+$("speedRange").addEventListener("input", refreshSpeedInfo);
+$("autoFitSpeedBtn").addEventListener("click", () => {
+  if (!state.narrationDuration) {
+    showStatus("အရင်ဆုံး အသံ ထုတ်ပေးပါ၊ ဒါမှမဟုတ် ကိုယ်ပိုင်အသံ တင်ပေးပါ။ ပြီးမှ clip နဲ့ ကိုက်အောင် ညှိလို့ ရပါမယ်။", "error");
+    return;
+  }
+  const { start, end } = trimValues();
+  const clip = end > start ? end - start : segmentLength();
+  const speed = autoFitSpeed(state.narrationDuration, clip, state.narrationBakedSpeed);
+  $("speedRange").value = String(speed);
+  refreshSpeedInfo();
+  const eff = narrationEffectiveDuration();
+  showStatus(
+    `အမြန်နှုန်းကို ${speed.toFixed(2)}× ထားလိုက်ပါပြီ။ အသံက ${formatDuration(eff)} ဖြစ်ပြီး ` +
+    `clip က ${formatDuration(clip)} ပါ။` +
+    (Math.abs(eff - clip) > 1
+      ? " အမြန်နှုန်း ကန့်သတ်ချက် (0.70×–1.50×) ကြောင့် အတိအကျ မကိုက်နိုင်သေးပါဘူး။ စာသားကို တို/ရှည် ပြင်ကြည့်ပါ။"
+      : ""),
+    "ok",
+  );
+});
+
 // ---------- step 3: narration ----------
 function loadAudioDuration(url) {
   return new Promise((resolve) => {
@@ -606,20 +700,21 @@ function loadAudioDuration(url) {
   });
 }
 
-async function setNarration(blob, { isAi, name }) {
+async function setNarration(blob, { isAi, name, bakedSpeed = 1, label = null }) {
   if (state.narrationUrl) URL.revokeObjectURL(state.narrationUrl);
   state.narrationBlob = blob;
   state.narrationUrl = URL.createObjectURL(blob);
   state.narrationIsAi = isAi;
   state.narrationName = name;
+  state.narrationBakedSpeed = bakedSpeed;
+  state.narrationSpeedApplied = isAi && bakedSpeed !== 1;
   state.narrationDuration = await loadAudioDuration(state.narrationUrl);
   $("narrationPlayer").src = state.narrationUrl;
-  $("narrationLabel").textContent = isAi
+  $("narrationLabel").textContent = label || (isAi
     ? "AI ဖြင့် ထုတ်ထားသော အသံ — မသိမ်းခင် အရင် နားထောင်ကြည့်ပါ"
-    : "ကိုယ်ပိုင် တင်ထားသော အသံ";
-  $("narrationInfo").textContent =
-    `ကြာချိန် ${formatDuration(state.narrationDuration)} · ${formatBytes(blob.size)}`;
+    : "ကိုယ်ပိုင် တင်ထားသော အသံ");
   $("narrationWrap").hidden = false;
+  refreshSpeedInfo();
 }
 
 $("generateTtsBtn").addEventListener("click", async () => {
@@ -629,6 +724,11 @@ $("generateTtsBtn").addEventListener("click", async () => {
     showStatus(`စာသားက လုံး ${MAX_SCRIPT_CHARS} ထက် ရှည်နေပါတယ်။ တိုအောင် ပြင်ပြီး ထပ်စမ်းကြည့်ပါ။`, "error");
     return;
   }
+  const [provider, voice] = $("voiceSelect").value.split(":");
+  const speed = currentSpeed();
+  const voiceName = provider === "edge"
+    ? (voice === "Nilar" ? "နီလာ" : "သီဟ")
+    : voice;
   const chunks = splitTextChunks(text, TTS_CHUNK_CHARS);
   const btn = $("generateTtsBtn");
   btn.disabled = true;
@@ -638,14 +738,16 @@ $("generateTtsBtn").addEventListener("click", async () => {
     for (let i = 0; i < chunks.length; i++) {
       showStatus(
         chunks.length > 1
-          ? `${partLabel()} AI အသံ ထုတ်နေပါတယ်… အပိုင်း ${i + 1}/${chunks.length}`
-          : `${partLabel()} အတွက် Gemini AI ဆီ စာသားပို့ပြီး အသံ ထုတ်နေပါတယ်…`,
+          ? `${partLabel()} ${voiceName} အသံ ထုတ်နေပါတယ်… အပိုင်း ${i + 1}/${chunks.length}`
+          : provider === "edge"
+            ? `${partLabel()} အတွက် ${voiceName} (အခမဲ့) အသံ ထုတ်နေပါတယ်…`
+            : `${partLabel()} အတွက် Gemini AI ဆီ စာသားပို့ပြီး အသံ ထုတ်နေပါတယ်…`,
         "info", true,
       );
       const response = await fetch("/api/tts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ consent: true, text: chunks[i], voice: $("voiceSelect").value }),
+        body: JSON.stringify({ consent: true, text: chunks[i], provider, voice, speed }),
       });
       if (!response.ok) {
         const data = await response.json().catch(() => null);
@@ -653,12 +755,22 @@ $("generateTtsBtn").addEventListener("click", async () => {
       }
       blobs.push(await response.blob());
     }
-    const blob = await concatWavBlobs(blobs);
+    const blob = await concatAudioBlobs(blobs);
+    const ext = provider === "edge" ? "mp3" : "wav";
     await setNarration(blob, {
       isAi: true,
-      name: `narration-part-${state.segmentIndex + 1}.wav`,
+      name: `narration-part-${state.segmentIndex + 1}.${ext}`,
+      bakedSpeed: speed,
+      label: provider === "edge"
+        ? `AI ဖြင့် ထုတ်ထားသော အသံ (${voiceName} — အခမဲ့) — မသိမ်းခင် အရင် နားထောင်ကြည့်ပါ`
+        : "AI ဖြင့် ထုတ်ထားသော အသံ (Gemini) — မသိမ်းခင် အရင် နားထောင်ကြည့်ပါ",
     });
-    showStatus("AI အသံ ရပါပြီ။ နားထောင်ကြည့်ပြီး အဆင်ပြေရင် ရှေ့ဆက်နိုင်ပါပြီ။", "ok");
+    showStatus(
+      `${voiceName} အသံ ရပါပြီ။ ကြာချိန် ${formatDuration(state.narrationDuration)}၊ ` +
+      `${partLabel()} က ${formatDuration(segmentLength())} ပါ။ မကိုက်ရင် ` +
+      `"clip ကြာချိန်နဲ့ ကိုက်အောင် အလိုအလျောက် ညှိမယ်" ခလုတ် နှိပ်နိုင်ပါတယ်။`,
+      "ok",
+    );
   } catch (err) {
     showStatus(`${err.message || "အဆင်မပြေဖြစ်သွားပါတယ်။"} ခလုတ်ကို ထပ်နှိပ်ပြီး ပြန်စမ်းနိုင်ပါတယ်။`, "error");
   } finally {
@@ -698,7 +810,7 @@ function refreshTrimLabels() {
   $("trimInfo").textContent =
     `ဖြတ်ပြီးရင် ကြာချိန် ${formatDuration(Math.max(0, end - start))}` +
     (state.narrationDuration
-      ? ` · ဇာတ်လမ်းပြောအသံ ${formatDuration(state.narrationDuration)}`
+      ? ` · ဇာတ်လမ်းပြောအသံ ${formatDuration(narrationEffectiveDuration())} (အမြန်နှုန်း ${currentSpeed().toFixed(2)}×)`
       : " · ဇာတ်လမ်းပြောအသံ မရှိသေးပါ");
 }
 function refreshVolumeLabels() {
@@ -742,15 +854,87 @@ function setupEditStep() {
     try { video.currentTime = state.segmentStart; } catch { /* metadata not ready yet */ }
   }
   applyFilterPreview();
+  applyFlipPreview();
+  updateSubtitlePreview();
+  if (!$("thumbnailTitle").value.trim()) {
+    const firstLine = $("scriptText").value.trim().split("\n")[0] || "";
+    if (firstLine) $("thumbnailTitle").value = firstLine.slice(0, 60);
+  }
+  refreshSpeedInfo();
   refreshTrimLabels();
   refreshVolumeLabels();
   requestAnimationFrame(renderBlurRect);
 }
 
+function currentFilterCss() {
+  return FILTERS[$("filterSelect").value] || "none";
+}
 function applyFilterPreview() {
-  $("editVideo").style.filter = FILTERS[$("filterSelect").value] || "none";
+  $("editVideo").style.filter = currentFilterCss();
 }
 $("filterSelect").addEventListener("change", applyFilterPreview);
+
+function applyFlipPreview() {
+  state.flip = $("flipToggle").checked;
+  $("editVideo").classList.toggle("flipped", state.flip);
+  $("videoPreview").classList.toggle("flipped", state.flip);
+}
+$("flipToggle").addEventListener("change", () => {
+  applyFlipPreview();
+  showStatus(
+    state.flip
+      ? "ဗီဒီယိုကို ဘယ်ညာ ပြောင်းပြန် လုပ်ထားပါပြီ။ ထုတ်တဲ့ ဗီဒီယိုနဲ့ Thumbnail မှာလည်း ပါပါမယ်။"
+      : "Flip ကို ပိတ်လိုက်ပါပြီ။",
+    "ok",
+  );
+});
+
+// ---------- subtitle / thumbnail font style ----------
+function subtitleStyle() {
+  return {
+    family: $("fontFamilySelect").value,
+    sizeScale: Number($("fontSizeRange").value) / 100,
+    color: $("fontColorSelect").value,
+    position: $("subtitlePositionSelect").value,
+    outline: $("subtitleOutline").checked,
+    background: $("subtitleBackground").checked,
+  };
+}
+async function ensureFontLoaded(family) {
+  try {
+    await document.fonts.load(`700 40px "${family}"`, "မြန်မာ စာတန်းထိုး");
+    await document.fonts.ready;
+  } catch { /* fall back to system Myanmar font */ }
+}
+function updateSubtitlePreview() {
+  const style = subtitleStyle();
+  $("fontSizeVal").textContent = `(${Math.round(style.sizeScale * 100)}%)`;
+  const el = $("subtitlePreview");
+  const script = $("scriptText").value.trim();
+  const sample = script
+    ? (cueTimeline(script, 10)[0]?.text || script.split("\n")[0])
+    : "မြန်မာ စာတန်းထိုး နမူနာ";
+  el.textContent = sample;
+  el.className = `subtitle-preview pos-${style.position}`;
+  el.style.fontFamily = `"${style.family}", "Myanmar Text", sans-serif`;
+  const stageW = $("editStage").clientWidth || 360;
+  el.style.fontSize = `${clamp(stageW * 0.045 * style.sizeScale, 13, 40)}px`;
+  el.style.color = style.color;
+  el.style.background = style.background ? "rgba(0,0,0,0.58)" : "transparent";
+  el.style.textShadow = style.outline
+    ? "-1.5px 0 #000, 1.5px 0 #000, 0 -1.5px #000, 0 1.5px #000, 0 2px 6px rgba(0,0,0,.8)"
+    : "none";
+  el.hidden = !$("burnSubtitles").checked;
+}
+for (const id of [
+  "fontFamilySelect", "fontSizeRange", "fontColorSelect",
+  "subtitlePositionSelect", "subtitleOutline", "subtitleBackground",
+  "burnSubtitles",
+]) {
+  $(id).addEventListener("input", updateSubtitlePreview);
+  $(id).addEventListener("change", updateSubtitlePreview);
+}
+window.addEventListener("resize", updateSubtitlePreview);
 
 $("trimStart").addEventListener("input", () => {
   const start = Number($("trimStart").value);
@@ -907,9 +1091,9 @@ function wrapSubtitleLines(ctx, text, maxWidth) {
   return lines.slice(0, 3);
 }
 
-function drawBurnedSubtitle(ctx, W, H, text) {
-  const fontSize = clamp(Math.round(W * 0.045), 20, 46);
-  ctx.font = `600 ${fontSize}px "Noto Sans Myanmar", "Myanmar Text", sans-serif`;
+function drawBurnedSubtitle(ctx, W, H, text, style = subtitleStyle()) {
+  const fontSize = clamp(Math.round(W * 0.045 * style.sizeScale), 16, 72);
+  ctx.font = `700 ${fontSize}px "${style.family}", "Myanmar Text", sans-serif`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   const lines = wrapSubtitleLines(ctx, text, W * 0.88);
@@ -920,20 +1104,45 @@ function drawBurnedSubtitle(ctx, W, H, text) {
     Math.max(...lines.map((l) => ctx.measureText(l).width)) + fontSize * 1.2,
   );
   const boxX = (W - boxW) / 2;
-  const boxY = H - boxH - H * 0.045;
-  ctx.fillStyle = "rgba(0, 0, 0, 0.58)";
-  ctx.beginPath();
-  if (typeof ctx.roundRect === "function") ctx.roundRect(boxX, boxY, boxW, boxH, 14);
-  else ctx.rect(boxX, boxY, boxW, boxH);
-  ctx.fill();
-  ctx.fillStyle = "#ffffff";
+  let boxY;
+  if (style.position === "top") boxY = H * 0.045;
+  else if (style.position === "middle") boxY = (H - boxH) / 2;
+  else boxY = H - boxH - H * 0.045;
+  if (style.background) {
+    ctx.fillStyle = "rgba(0, 0, 0, 0.58)";
+    ctx.beginPath();
+    if (typeof ctx.roundRect === "function") ctx.roundRect(boxX, boxY, boxW, boxH, 14);
+    else ctx.rect(boxX, boxY, boxW, boxH);
+    ctx.fill();
+  }
   lines.forEach((line, i) => {
-    ctx.fillText(line, W / 2, boxY + fontSize * 0.35 + lineHeight * (i + 0.5));
+    const y = boxY + fontSize * 0.35 + lineHeight * (i + 0.5);
+    if (style.outline) {
+      ctx.lineWidth = Math.max(3, fontSize * 0.14);
+      ctx.strokeStyle = "rgba(0,0,0,0.9)";
+      ctx.lineJoin = "round";
+      ctx.strokeText(line, W / 2, y);
+    }
+    ctx.fillStyle = style.color;
+    ctx.fillText(line, W / 2, y);
   });
 }
 
+/** Draw a video frame onto a canvas, applying filter + optional flip. */
+function drawVideoFrame(ctx, video, W, H, filterCss, flip) {
+  ctx.save();
+  ctx.filter = filterCss;
+  if (flip) {
+    ctx.translate(W, 0);
+    ctx.scale(-1, 1);
+  }
+  ctx.drawImage(video, 0, 0, W, H);
+  ctx.restore();
+  ctx.filter = "none";
+}
+
 const pixelCanvas = document.createElement("canvas");
-function drawBlurRegion(ctx, video, W, H, rect, filterCss) {
+function drawBlurRegion(ctx, video, W, H, rect, filterCss, flip = false) {
   const x = rect.x * W;
   const y = rect.y * H;
   const w = Math.max(2, rect.w * W);
@@ -946,7 +1155,9 @@ function drawBlurRegion(ctx, video, W, H, rect, filterCss) {
   pixelCanvas.height = ph;
   const pctx = pixelCanvas.getContext("2d");
   pctx.filter = filterCss;
-  pctx.drawImage(video, x, y, w, h, 0, 0, pw, ph);
+  // Source region in the original (unflipped) frame.
+  const srcX = flip ? W - x - w : x;
+  pctx.drawImage(video, srcX, y, w, h, 0, 0, pw, ph);
   ctx.save();
   ctx.beginPath();
   ctx.rect(x, y, w, h);
@@ -955,9 +1166,15 @@ function drawBlurRegion(ctx, video, W, H, rect, filterCss) {
   ctx.drawImage(pixelCanvas, 0, 0, pw, ph, x, y, w, h);
   ctx.imageSmoothingEnabled = true;
   try {
-    ctx.filter = `blur(${Math.max(8, Math.round(W * 0.02))}px)`;
     const pad = W * 0.04;
+    ctx.save();
+    ctx.filter = `blur(${Math.max(8, Math.round(W * 0.02))}px)`;
+    if (flip) {
+      ctx.translate(W, 0);
+      ctx.scale(-1, 1);
+    }
     ctx.drawImage(video, -pad, -pad, W + pad * 2, H + pad * 2);
+    ctx.restore();
   } catch { /* pixelation already applied */ }
   ctx.restore();
   ctx.filter = "none";
@@ -1000,10 +1217,11 @@ async function exportVideo() {
     showStatus("ဖြတ်မယ့် အချိန် မမှန်ပါဘူး။ ဆုံးချိန်က စချိန်ထက် နောက်ကျရပါမယ်။", "error");
     return;
   }
+  const effNarration = narrationEffectiveDuration();
   let renderDuration = trimDuration;
-  if (state.narrationBlob && state.narrationDuration > trimDuration + 0.25) {
+  if (state.narrationBlob && effNarration > trimDuration + 0.25) {
     const extend = confirm(
-      `ဇာတ်လမ်းပြောအသံ (${formatDuration(state.narrationDuration)}) က ဖြတ်ထားတဲ့ ဗီဒီယို (${formatDuration(trimDuration)}) ထက် ရှည်နေပါတယ်။\n\n` +
+      `ဇာတ်လမ်းပြောအသံ (${formatDuration(effNarration)}, အမြန်နှုန်း ${currentSpeed().toFixed(2)}×) က ဖြတ်ထားတဲ့ ဗီဒီယို (${formatDuration(trimDuration)}) ထက် ရှည်နေပါတယ်။\n\n` +
       "အသံကို မဖြတ်ဘဲ နောက်ဆုံးပုံကို ရပ်ထားပြီး အသံဆုံးတဲ့အထိ ဆက်ထုတ်မလား။\n" +
       "မလုပ်ချင်ရင် Cancel နှိပ်ပြီး ဖြတ်ချိန် ပြင်ပေးပါ။",
     );
@@ -1011,15 +1229,18 @@ async function exportVideo() {
       showStatus("မထုတ်သေးပါဘူး။ အသံကို ဖြတ်မပစ်ပါဘူး။ ဖြတ်ချိန် ရှည်အောင် ပြင်နိုင်ပါတယ်။", "info");
       return;
     }
-    renderDuration = state.narrationDuration;
+    renderDuration = effNarration;
   }
 
   const script = $("scriptText").value.trim();
   const burn = $("burnSubtitles").checked && Boolean(script);
   const timeline = burn
-    ? cueTimeline(script, state.narrationDuration > 0 ? state.narrationDuration : trimDuration)
+    ? cueTimeline(script, effNarration > 0 ? effNarration : trimDuration)
     : [];
-  const filterCss = FILTERS[$("filterSelect").value] || "none";
+  const filterCss = currentFilterCss();
+  const flip = state.flip;
+  const subStyle = subtitleStyle();
+  if (burn) await ensureFontLoaded(subStyle.family);
 
   // Canvas size: cap long edge at 1280, even dimensions.
   let W = state.videoWidth || 720;
@@ -1099,15 +1320,16 @@ async function exportVideo() {
     const stopped = new Promise((resolve) => { recorder.onstop = resolve; });
 
     // Draw the first frame before recording starts.
-    ctx.filter = filterCss;
-    ctx.drawImage(video, 0, 0, W, H);
-    ctx.filter = "none";
+    drawVideoFrame(ctx, video, W, H, filterCss, flip);
 
     recorder.start(250);
     const startAt = actx.currentTime + 0.08;
     if (narrationBuffer) {
       narrationSource = actx.createBufferSource();
       narrationSource.buffer = narrationBuffer;
+      // Apply only the speed ratio not already baked into the file.
+      narrationSource.playbackRate.value =
+        appliedPlaybackRate(currentSpeed(), state.narrationBakedSpeed);
       const narrationGain = actx.createGain();
       narrationGain.gain.value = Number($("narrationVolume").value) / 100;
       narrationSource.connect(narrationGain).connect(streamDest);
@@ -1121,13 +1343,11 @@ async function exportVideo() {
         const elapsed = actx.currentTime - startAt;
         if (state.exportCancelled || elapsed >= renderDuration) { resolve(); return; }
         if (!video.paused && video.currentTime >= state.segmentStart + trimEnd) video.pause();
-        ctx.filter = filterCss;
-        ctx.drawImage(video, 0, 0, W, H);
-        ctx.filter = "none";
-        if (state.blurRect) drawBlurRegion(ctx, video, W, H, state.blurRect, filterCss);
+        drawVideoFrame(ctx, video, W, H, filterCss, flip);
+        if (state.blurRect) drawBlurRegion(ctx, video, W, H, state.blurRect, filterCss, flip);
         if (burn) {
           const cue = timeline.find((c) => elapsed >= c.start && elapsed < c.end);
-          if (cue) drawBurnedSubtitle(ctx, W, H, cue.text);
+          if (cue) drawBurnedSubtitle(ctx, W, H, cue.text, subStyle);
         }
         const pct = clamp(Math.round((elapsed / renderDuration) * 100), 0, 100);
         $("exportProgress").value = pct;
@@ -1178,6 +1398,97 @@ async function exportVideo() {
   }
 }
 
+
+// ---------- thumbnail ----------
+$("makeThumbnailBtn").addEventListener("click", async () => {
+  if (!state.videoFile) { showStatus("အရင်ဆုံး ဗီဒီယို ရွေးပေးပါ။", "error"); return; }
+  const video = $("editVideo");
+  if (!video.videoWidth) {
+    showStatus("ဗီဒီယို မဖတ်ရသေးပါဘူး။ ခဏစောင့်ပြီး ထပ်နှိပ်ကြည့်ပါ။", "error");
+    return;
+  }
+  const [W, H] = $("thumbnailSizeSelect").value.split("x").map(Number);
+  const style = subtitleStyle();
+  await ensureFontLoaded(style.family);
+  const canvas = document.createElement("canvas");
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext("2d");
+  // Crop-fill the current frame into the target size.
+  const srcRatio = video.videoWidth / video.videoHeight;
+  const dstRatio = W / H;
+  let sw = video.videoWidth, sh = video.videoHeight, sx = 0, sy = 0;
+  if (srcRatio > dstRatio) {
+    sw = Math.round(video.videoHeight * dstRatio);
+    sx = Math.round((video.videoWidth - sw) / 2);
+  } else {
+    sh = Math.round(video.videoWidth / dstRatio);
+    sy = Math.round((video.videoHeight - sh) / 2);
+  }
+  ctx.save();
+  ctx.filter = currentFilterCss();
+  if (state.flip) {
+    ctx.translate(W, 0);
+    ctx.scale(-1, 1);
+  }
+  ctx.drawImage(video, sx, sy, sw, sh, 0, 0, W, H);
+  ctx.restore();
+  ctx.filter = "none";
+
+  if ($("thumbnailGradient").checked) {
+    const grad = ctx.createLinearGradient(0, H * 0.45, 0, H);
+    grad.addColorStop(0, "rgba(0,0,0,0)");
+    grad.addColorStop(1, "rgba(0,0,0,0.78)");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  const title = $("thumbnailTitle").value.trim();
+  if (title) {
+    const fontSize = clamp(Math.round(Math.min(W, H) * 0.085 * style.sizeScale), 28, 110);
+    ctx.font = `800 ${fontSize}px "${style.family}", "Myanmar Text", sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const lines = wrapSubtitleLines(ctx, title, W * 0.9).slice(0, 3);
+    const lineHeight = fontSize * 1.4;
+    let startY;
+    if (style.position === "top") startY = H * 0.06 + lineHeight / 2;
+    else if (style.position === "middle") startY = H / 2 - (lines.length - 1) * lineHeight / 2;
+    else startY = H - H * 0.06 - (lines.length - 0.5) * lineHeight;
+    lines.forEach((line, i) => {
+      const y = startY + i * lineHeight;
+      ctx.lineWidth = Math.max(4, fontSize * 0.16);
+      ctx.strokeStyle = "rgba(0,0,0,0.92)";
+      ctx.lineJoin = "round";
+      ctx.strokeText(line, W / 2, y);
+      ctx.fillStyle = style.color;
+      ctx.fillText(line, W / 2, y);
+    });
+  }
+
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.9));
+  if (!blob) {
+    showStatus("Thumbnail ထုတ်လို့မရခဲ့ပါဘူး။ ထပ်စမ်းကြည့်ပါ။", "error");
+    return;
+  }
+  if (state.thumbnailUrl) URL.revokeObjectURL(state.thumbnailUrl);
+  state.thumbnailBlob = blob;
+  state.thumbnailUrl = URL.createObjectURL(blob);
+  $("thumbnailPreview").src = state.thumbnailUrl;
+  $("thumbnailInfo").textContent =
+    `Thumbnail ${W}×${H} · ${formatBytes(blob.size)} · ${partLabel()}` +
+    (state.flip ? " · flip လုပ်ထားပါတယ်" : "");
+  $("thumbnailWrap").hidden = false;
+  showStatus("Thumbnail ထုတ်ပြီးပါပြီ။ ကြည့်ပြီး ဒေါင်းလုဒ် လုပ်နိုင်ပါပြီ။", "ok");
+});
+$("downloadThumbnailBtn").addEventListener("click", () => {
+  if (!state.thumbnailBlob) {
+    showStatus("ဒေါင်းလုဒ်လုပ်ဖို့ Thumbnail မရှိသေးပါဘူး။ အရင် ထုတ်ပေးပါ။", "error");
+    return;
+  }
+  downloadBlob(state.thumbnailBlob, `thumbnail-part-${state.segmentIndex + 1}.jpg`);
+});
+
 // ---------- restart ----------
 $("restartBtn").addEventListener("click", () => {
   if (!confirm("အသစ်စမလား။ လက်ရှိ ဗီဒီယို၊ စာသားနဲ့ အသံတွေ ပျောက်သွားပါမယ်။")) return;
@@ -1188,6 +1499,8 @@ $("restartBtn").addEventListener("click", () => {
     videoFile: null, videoUrl: null, videoDuration: 0,
     segmentIndex: 0, segmentStart: 0, segmentEnd: 0,
     narrationBlob: null, narrationUrl: null, narrationDuration: 0,
+    narrationBakedSpeed: 1, narrationSpeedApplied: false, flip: false,
+    thumbnailBlob: null, thumbnailUrl: null,
     blurRect: null, resultBlob: null, resultUrl: null,
   });
   $("videoPreview").removeAttribute("src");
@@ -1198,6 +1511,10 @@ $("restartBtn").addEventListener("click", () => {
   $("ttsConsent").checked = false;
   $("narrationWrap").hidden = true;
   $("resultWrap").hidden = true;
+  $("thumbnailWrap").hidden = true;
+  $("flipToggle").checked = false;
+  applyFlipPreview();
+  $("speedRange").value = "1";
   $("trimStart").value = "0";
   goToStep(1);
   showStatus("အသစ် စလိုက်ပါပြီ။ ဗီဒီယို အသစ် ရွေးနိုင်ပါပြီ။", "ok");

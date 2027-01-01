@@ -8,6 +8,8 @@ const MAX_TOTAL_DECODED = 3 * 1024 * 1024; // stay safely under Vercel's 4.5 MB 
 const FRAME_MIME = new Set(["image/jpeg", "image/png", "image/webp"]);
 const AUDIO_MIME = new Set(["audio/wav", "audio/x-wav", "audio/mpeg", "audio/mp4", "audio/ogg"]);
 
+const MAX_TRANSCRIPT_CHARS = 20000;
+
 const PROMPTS = {
   translate: [
     "You are a professional subtitle translator.",
@@ -23,6 +25,26 @@ const PROMPTS = {
     "The input contains still frames from a short video clip and, when available, its audio track.",
     "Write a short, engaging Burmese narration (Myanmar Unicode) based ONLY on what can be seen in the frames or heard in the audio.",
     "Do NOT invent plot details, character names, places, motives, or events that are not observable. If something is unclear, describe only what is visible.",
+    "Keep it brief enough to read aloud within the clip length, in short lines suitable for subtitles.",
+    "Output ONLY the Burmese narration text. No markdown, no headings, no explanations.",
+  ].join("\n"),
+};
+
+
+const TRANSCRIPT_PROMPTS = {
+  translate: [
+    "You are a professional subtitle translator.",
+    "Below is a speech-to-text transcript of the dialogue in a short video clip, plus still frames from the clip.",
+    "Translate the transcript faithfully into natural, fluent Burmese (Myanmar Unicode).",
+    "Do NOT summarize. Do NOT add narration, explanations, speaker labels, or any plot detail that is not in the transcript.",
+    "Fix obvious speech-recognition errors only when the intended word is clear from context.",
+    "Output ONLY the Burmese translation text, split into short lines. No markdown, no headings, no quotation marks around the whole text.",
+  ].join("\n"),
+  summary: [
+    "You are a Burmese movie-recap narrator writing a short voiceover script.",
+    "Below is a speech-to-text transcript of a short video clip, plus still frames from the clip.",
+    "Write a short, engaging Burmese narration (Myanmar Unicode) based ONLY on the transcript and what can be seen in the frames.",
+    "Do NOT invent plot details, character names, places, motives, or events that are not in the transcript or frames.",
     "Keep it brief enough to read aloud within the clip length, in short lines suitable for subtitles.",
     "Output ONLY the Burmese narration text. No markdown, no headings, no explanations.",
   ].join("\n"),
@@ -53,6 +75,13 @@ export default async function handler(req, res) {
     }
     totalDecoded += base64DecodedSize(frame.data);
   }
+  let transcript = null;
+  if (body.transcript != null) {
+    if (typeof body.transcript !== "string" || body.transcript.length > MAX_TRANSCRIPT_CHARS) {
+      return sendError(res, 400, "စာသားပြောင်းထားတဲ့ အကြောင်းအရာ ပုံစံမမှန်ပါဘူး။ ထပ်စမ်းကြည့်ပါ။");
+    }
+    transcript = body.transcript.trim() || null;
+  }
   let audio = null;
   if (body.audio != null) {
     if (!AUDIO_MIME.has(body.audio.mimeType) || !isValidBase64(body.audio.data)) {
@@ -61,7 +90,7 @@ export default async function handler(req, res) {
     audio = body.audio;
     totalDecoded += base64DecodedSize(audio.data);
   }
-  if (!frames.length && !audio) {
+  if (!frames.length && !audio && !transcript) {
     return sendError(res, 400, "AI ဆီ ပို့ဖို့ ပုံ ဒါမှမဟုတ် အသံ တစ်ခုခု လိုပါတယ်။");
   }
   if (totalDecoded > MAX_TOTAL_DECODED) {
@@ -71,7 +100,14 @@ export default async function handler(req, res) {
     return sendError(res, 500, MISSING_KEY_MESSAGE);
   }
 
-  const content = [{ type: "text", text: PROMPTS[mode] }];
+  const prompt = transcript ? TRANSCRIPT_PROMPTS[mode] : PROMPTS[mode];
+  const content = [{ type: "text", text: prompt }];
+  if (transcript) {
+    content.push({
+      type: "text",
+      text: `Transcript of the spoken dialogue:\n---\n${transcript}\n---`,
+    });
+  }
   for (const frame of frames) {
     content.push({ type: "image", data: frame.data, mime_type: frame.mimeType });
   }
