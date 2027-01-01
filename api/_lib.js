@@ -89,6 +89,25 @@ export function getAssemblyKeys(env = process.env) {
 
 let callCounter = 0;
 
+// A model that just timed out or returned 5xx is usually overloaded for a
+// while. Remember that briefly in this warm serverless instance so the next
+// request starts with a model that is actually answering, instead of
+// spending its first attempt (and up to perAttemptMs) re-proving the slow
+// model is still slow. If every model is cooling down, they are all tried
+// anyway as a last resort. Override with GEMINI_MODEL_COOLDOWN_MS (0 = off).
+const modelCooldownUntil = new Map();
+const DEFAULT_MODEL_COOLDOWN_MS = 2 * 60 * 1000;
+
+export function resetGeminiModelCooldown() {
+  modelCooldownUntil.clear();
+}
+
+function modelCooldownMs() {
+  const raw = Number(process.env.GEMINI_MODEL_COOLDOWN_MS);
+  if (!Number.isFinite(raw) || raw < 0) return DEFAULT_MODEL_COOLDOWN_MS;
+  return Math.min(raw, 15 * 60 * 1000);
+}
+
 export async function callGemini(payload, options = {}) {
   const keys = getGeminiKeys();
   if (!keys.length) {
@@ -99,9 +118,14 @@ export async function callGemini(payload, options = {}) {
   // Model fallback chain: a 503 usually means that model is overloaded, so
   // another key on the same model rarely helps — move to the next model.
   // 429/403 are key/project problems, so rotate keys within the model.
-  const models = [...new Set(
+  const allModels = [...new Set(
     (options.models?.length ? options.models : [payload.model]).filter(Boolean),
   )];
+  const nowMs = options.nowMs ?? Date.now();
+  const readyModels = allModels.filter(
+    (model) => (modelCooldownUntil.get(model) || 0) <= nowMs,
+  );
+  const models = readyModels.length ? readyModels : allModels;
   const deadline = Date.now() + (options.deadlineMs || 50000);
   const perAttemptMs = options.perAttemptMs || 20000;
   // Rotate the starting key per call so load spreads across keys.
@@ -131,10 +155,13 @@ export async function callGemini(payload, options = {}) {
           "model", model, "key index", index,
         );
         lastStatus = 0;
+        const cooldownMs = modelCooldownMs();
+        if (cooldownMs > 0) modelCooldownUntil.set(model, nowMs + cooldownMs);
         break;
       }
       if (response.ok) {
         const data = await response.json();
+        modelCooldownUntil.delete(model);
         data.__modelUsed = model;
         return data;
       }
@@ -145,7 +172,11 @@ export async function callGemini(payload, options = {}) {
       );
       lastStatus = response.status;
       if (response.status === 429 || response.status === 403) continue; // next key
-      if (response.status >= 500 || response.status === 404) break; // next model
+      if (response.status >= 500 || response.status === 404) {
+        const cooldownMs = modelCooldownMs();
+        if (cooldownMs > 0) modelCooldownUntil.set(model, nowMs + cooldownMs);
+        break; // next model
+      }
       break outer; // other 4xx: bad request, retrying won't fix it
     }
   }

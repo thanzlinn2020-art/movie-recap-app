@@ -51,6 +51,7 @@ const TRANSCRIPT_PROMPTS = {
 };
 
 export default async function handler(req, res) {
+  const startedAt = Date.now();
   if (req.method !== "POST") {
     return sendError(res, 405, "ဒီနည်းလမ်းကို သုံးလို့မရပါဘူး။");
   }
@@ -122,7 +123,10 @@ export default async function handler(req, res) {
   const primaryModel = process.env.GEMINI_MODEL || "gemini-3.6-flash";
   const fallbackModels = process.env.GEMINI_FALLBACK_MODELS
     ? process.env.GEMINI_FALLBACK_MODELS.split(",").map((m) => m.trim()).filter(Boolean)
-    : ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"];
+    // Faster Flash-Lite models before the heavier 3.8: when the primary is
+    // slow or overloaded, a lite model is far more likely to finish inside
+    // the remaining budget than another heavy model.
+    : ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash"];
   try {
     const data = await callGemini(
       {
@@ -130,7 +134,15 @@ export default async function handler(req, res) {
         store: false,
         input: [{ type: "user_input", content }],
       },
-      { models: [primaryModel, ...fallbackModels] },
+      {
+        models: [primaryModel, ...fallbackModels],
+        // Budget from when the request arrived (body upload/parsing counts),
+        // keeping a reserve under Vercel's 60 s function limit so the user
+        // gets a clean Burmese error instead of a runtime timeout. Cap each
+        // attempt so one slow model cannot starve every fallback.
+        deadlineMs: Math.max(3000, 52000 - (Date.now() - startedAt)),
+        perAttemptMs: 16000,
+      },
     );
     const script = extractText(data);
     if (!script) {

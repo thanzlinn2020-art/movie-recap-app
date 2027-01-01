@@ -40,13 +40,14 @@ test("generateSecMsGecV2 returns CS64-SHA256 format and is stable in a 5-min win
   assert.notEqual(a, c);
 });
 
-import { callGemini } from "../api/_lib.js";
+import { callGemini, resetGeminiModelCooldown } from "../api/_lib.js";
 
 test("callGemini falls back to next model on 503", async () => {
   const oldFetch = globalThis.fetch;
   const oldKey = process.env.GEMINI_API_KEY;
   process.env.GEMINI_API_KEY = "fake-test-key";
   const seenModels = [];
+  resetGeminiModelCooldown();
   globalThis.fetch = async (url, opts) => {
     const body = JSON.parse(opts.body);
     seenModels.push(body.model);
@@ -466,6 +467,51 @@ test("Gemini image quota cooldown skips repeat 429 calls until it expires", asyn
     assert.equal(imageCalls, 4);
   } finally {
     resetThumbnailImageQuotaCooldown();
+    globalThis.fetch = oldFetch;
+    if (oldKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = oldKey;
+  }
+});
+
+
+test("callGemini skips a model that just returned 503 on the next request", async () => {
+  const oldFetch = globalThis.fetch;
+  const oldKey = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = "test-key";
+  resetGeminiModelCooldown();
+  const seenModels = [];
+  globalThis.fetch = async (url, opts) => {
+    const body = JSON.parse(opts.body);
+    seenModels.push(body.model);
+    if (body.model === "slow-model") return { ok: false, status: 503 };
+    return { ok: true, status: 200, json: async () => ({ steps: [] }) };
+  };
+  try {
+    const first = await callGemini(
+      { model: "slow-model", input: [] },
+      { models: ["slow-model", "fast-model"], nowMs: 2000000 },
+    );
+    assert.equal(first.__modelUsed, "fast-model");
+    assert.deepEqual(seenModels, ["slow-model", "fast-model"]);
+    // Next request starts with the answering model, no wasted attempt.
+    const second = await callGemini(
+      { model: "slow-model", input: [] },
+      { models: ["slow-model", "fast-model"], nowMs: 2000000 + 30000 },
+    );
+    assert.equal(second.__modelUsed, "fast-model");
+    assert.deepEqual(seenModels, ["slow-model", "fast-model", "fast-model"]);
+    // After the cooldown the slow model is tried first again.
+    const third = await callGemini(
+      { model: "slow-model", input: [] },
+      { models: ["slow-model", "fast-model"], nowMs: 2000000 + 3 * 60 * 1000 },
+    );
+    assert.equal(third.__modelUsed, "fast-model");
+    assert.deepEqual(
+      seenModels,
+      ["slow-model", "fast-model", "fast-model", "slow-model", "fast-model"],
+    );
+  } finally {
+    resetGeminiModelCooldown();
     globalThis.fetch = oldFetch;
     if (oldKey === undefined) delete process.env.GEMINI_API_KEY;
     else process.env.GEMINI_API_KEY = oldKey;
