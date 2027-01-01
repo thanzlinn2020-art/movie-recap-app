@@ -27,7 +27,7 @@ const PROMPTS = {
     "The frames are in chronological order and each is labelled with its time from the segment start. Narrate strictly in that order: each line must describe the people and action on screen at that point in the clip, covering the beginning, middle and end evenly.",
     "Never mention an event, place or character before they appear, and never move something that happens later to an earlier line. The narration is played over the video in sequence, so a line that describes a later scene while an earlier scene is showing is wrong.",
     "Refer to each character consistently by their visible appearance (for example clothing or hair) so the viewer can tell who is who. Do NOT invent character names, relationships, places, motives, or events that are not observable. If something is unclear, describe only what is visible.",
-    "Keep it brief enough to read aloud within the clip length, in short lines suitable for subtitles.",
+    "Length is critical for sync: the narration is spoken at 1.3x speed over the video. Each line must be at most 45 Burmese characters so it finishes before the next timestamp, and the whole script must be short enough to finish within the segment. Prefer fewer, shorter lines over covering every detail.",
     "Output ONLY the Burmese narration in Myanmar Unicode script. Prefix EVERY line with the time that line should start playing, like [0:00] or [1:23], matched to the frame timestamps so the line describes the scene on screen at that moment. One short line per timestamp, a new timestamp every 4 to 8 seconds, covering the whole segment. Never output Georgian, Russian, English or any other language or script. No markdown, no headings, no explanations.",
   ].join("\n"),
 };
@@ -49,7 +49,7 @@ const TRANSCRIPT_PROMPTS = {
     "The frames are in chronological order and each is labelled with its time from the segment start, and the transcript follows the dialogue order. Narrate strictly in that order: each line must describe the people and action on screen at that point in the clip, covering the beginning, middle and end evenly.",
     "Never mention an event, place or character before they appear, and never move dialogue or an event that happens later to an earlier line. The narration is played over the video in sequence, so a line that describes a later scene while an earlier scene is showing is wrong.",
     "Refer to each character consistently by their visible appearance (for example clothing or hair) so the viewer can tell who is who. Do NOT invent character names, relationships, places, motives, or events that are not in the transcript or frames.",
-    "Keep it brief enough to read aloud within the clip length, in short lines suitable for subtitles.",
+    "Length is critical for sync: the narration is spoken at 1.3x speed over the video. Each line must be at most 45 Burmese characters so it finishes before the next timestamp, and the whole script must be short enough to finish within the segment. Prefer fewer, shorter lines over covering every detail.",
     "Output ONLY the Burmese narration in Myanmar Unicode script. Prefix EVERY line with the time that line should start playing, like [0:00] or [1:23], matched to the frame timestamps so the line describes the scene on screen at that moment. One short line per timestamp, a new timestamp every 4 to 8 seconds, covering the whole segment. Never output Georgian, Russian, English or any other language or script. No markdown, no headings, no explanations.",
   ].join("\n"),
 };
