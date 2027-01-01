@@ -6,6 +6,7 @@ import {
   effectiveDuration, appliedPlaybackRate, autoFitSpeed, clampSubtitlePos,
   segmentCount, audioChunkRanges, splitSamples, frameCountForSegment,
   framesForChunk, snapSubtitlePos, fontFamilyFromFileName, isSupportedFontFile,
+  createLatestToken,
 } from "./utils.js";
 
 const $ = (id) => document.getElementById(id);
@@ -52,6 +53,9 @@ const state = {
   alignedCues: null, // word-aligned cues, narration-file timeline
   alignedScript: null, // script snapshot the alignment was computed for
   alignBusy: false,
+  narrationId: 0, // bumps on every new/cleared narration (race guard)
+  alignAttemptKey: null, // "narrationId:script" last auto/manual attempt
+  autoAlignNoTranscriberNoted: false, // 501 note shown once per session
   flip: false,
   subtitlePos: { x: 0.5, y: 0.9 }, // dragged subtitle centre, normalized
   thumbnailBlob: null,
@@ -68,6 +72,16 @@ const state = {
   exporting: false,
   exportCancelled: false,
 };
+
+// Latest-wins guard: a background alignment that finishes after the
+// narration/script/part changed must never overwrite newer state.
+const alignGuard = createLatestToken();
+function invalidateAlignment() {
+  alignGuard.invalidate();
+  state.alignBusy = false;
+  const btn = $("alignBtn");
+  if (btn) btn.textContent = "🎯 အသံနဲ့ စာတန်းထိုး အချိန်ညှိမယ်";
+}
 
 // ---------- status ----------
 let statusTimer = null;
@@ -138,6 +152,9 @@ function applySegment(index) {
   if (typeof refreshSpeedInfo === "function") refreshSpeedInfo();
 }
 function clearPartWork() {
+  invalidateAlignment();
+  state.narrationId += 1;
+  state.alignAttemptKey = null;
   $("scriptText").value = "";
   if (state.narrationUrl) URL.revokeObjectURL(state.narrationUrl);
   if (state.resultUrl) URL.revokeObjectURL(state.resultUrl);
@@ -291,15 +308,26 @@ function refreshButtons() {
   $("aiThumbnailRegenBtn").disabled = state.aiThumbnailBusy;
   $("scriptCount").textContent = `စာလုံး ${$("scriptText").value.trim().length} လုံး`;
   $("alignBtn").disabled = state.alignBusy ||
-    !($("alignConsent").checked && state.narrationBlob && $("scriptText").value.trim());
+    !(state.narrationBlob && $("scriptText").value.trim());
 }
 $("scriptConsent").addEventListener("change", refreshButtons);
 $("ttsConsent").addEventListener("change", refreshButtons);
 $("aiThumbnailConsent").addEventListener("change", refreshButtons);
-$("alignConsent").addEventListener("change", refreshButtons);
+// Auto-align opt-out: default ON, remembered on this phone.
+try {
+  $("autoAlign").checked = localStorage.getItem("autoAlignSubtitles") !== "0";
+} catch { /* private mode: keep the default checked */ }
+$("autoAlign").addEventListener("change", () => {
+  try {
+    localStorage.setItem("autoAlignSubtitles", $("autoAlign").checked ? "1" : "0");
+  } catch { /* private mode */ }
+  refreshButtons();
+});
 $("scriptText").addEventListener("input", () => {
   // Editing the script invalidates chunk/aligned timing automatically:
   // currentCues() compares against the narration/alignment snapshots.
+  // An alignment still running for the old script is stale: drop it.
+  if (state.alignBusy) invalidateAlignment();
   refreshButtons();
   refreshTimingInfo();
   updateSubtitlePreview();
@@ -863,17 +891,27 @@ function refreshTimingInfo() {
   if (mode === "aligned") {
     text = "စာတန်းထိုး အချိန် — အသံနဲ့ ညှိပြီး ဖြစ်ပါတယ်။ စကားလုံးတစ်လုံးချင်းရဲ့ အချိန်အတိုင်း ချိန်ထားလို့ အသံနဲ့ အတိအကျ ကိုက်ပါမယ်။";
   } else if (mode === "chunk") {
-    text = "စာတန်းထိုး အချိန် — အပိုင်းလိုက် ခန့်မှန်း ဖြစ်ပါတယ်။ အသံအပိုင်းတစ်ခုချင်းရဲ့ ကြာချိန်အတိအကျနဲ့ ချိန်ထားလို့ အရင်ထက် အများကြီး ပိုကိုက်ပါမယ်။ ပိုတိကျချင်ရင် 🎯 ခလုတ်နဲ့ အသံနဲ့ ညှိနိုင်ပါတယ်။";
+    text = "စာတန်းထိုး အချိန် — အပိုင်းလိုက် ခန့်မှန်း ဖြစ်ပါတယ်။ အသံအပိုင်းတစ်ခုချင်းရဲ့ ကြာချိန်အတိအကျနဲ့ ချိန်ထားလို့ အရင်ထက် အများကြီး ပိုကိုက်ပါမယ်။";
   } else if (state.narrationBlob) {
-    text = "စာတန်းထိုး အချိန် — ခန့်မှန်းချက် ဖြစ်ပါတယ် (စာလုံးအရေအတွက်အပေါ် မူတည်ပါတယ်)။ 🎯 ခလုတ်နဲ့ အသံနဲ့ ညှိရင် ပိုတိကျပါမယ်။";
+    text = "စာတန်းထိုး အချိန် — ခန့်မှန်းချက် ဖြစ်ပါတယ် (စာလုံးအရေအတွက်အပေါ် မူတည်ပါတယ်)။";
   } else {
-    text = "စာတန်းထိုး အချိန် — ခန့်မှန်းချက် ဖြစ်ပါတယ်။ အသံ ထုတ်ပြီးရင် အပိုင်းလိုက် အချိန်နဲ့ ပိုတိကျလာပါမယ်။";
+    text = "စာတန်းထိုး အချိန် — ခန့်မှန်းချက် ဖြစ်ပါတယ်။ အသံ ထုတ်ပြီး/တင်ပြီးတာနဲ့ အလိုအလျောက် ညှိပေးပါမယ်။";
+  }
+  if (state.alignBusy) {
+    text = "🎯 စာတန်းထိုးအချိန် အလိုအလျောက် ညှိနေပါတယ်… ပြီးရင် အသံနဲ့ အတိအကျ ကိုက်ပါမယ်။";
   }
   $("timingInfo").textContent = text;
   $("timingInfo2").textContent = text;
   $("srtInfo").textContent =
     `SRT အချိန်က “${timingModeLabel(mode)}” ပုံစံနဲ့ ထုတ်ပေးပါမယ်။ ` +
     "ထုတ်တဲ့ ဗီဒီယိုထဲက စာတန်းထိုးနဲ့ အချိန်အတူတူပါပဲ။";
+  const step4Note = $("alignStep4Note");
+  step4Note.hidden = !state.alignBusy;
+  if (state.alignBusy) {
+    step4Note.textContent =
+      "🎯 စာတန်းထိုးအချိန် ညှိနေဆဲပါ။ အခု ထုတ်ရင် လက်ရှိအချိန်ကို သုံးပါမယ် — " +
+      "ညှိပြီးမှ ထုတ်ရင် ပိုတိကျပါမယ်။";
+  }
   const offset = subtitleOffset();
   $("subtitleOffsetVal").textContent =
     `(${offset > 0 ? "+" : ""}${offset.toFixed(1)} စက္ကန့်)`;
@@ -993,6 +1031,10 @@ function loadAudioDuration(url) {
 }
 
 async function setNarration(blob, { isAi, name, bakedSpeed = 1, label = null, chunks = null, script = null }) {
+  // A new narration makes any in-flight alignment stale.
+  invalidateAlignment();
+  state.narrationId += 1;
+  state.alignAttemptKey = null;
   if (state.narrationUrl) URL.revokeObjectURL(state.narrationUrl);
   state.narrationBlob = blob;
   state.narrationUrl = URL.createObjectURL(blob);
@@ -1014,6 +1056,7 @@ async function setNarration(blob, { isAi, name, bakedSpeed = 1, label = null, ch
   $("narrationWrap").hidden = false;
   refreshSpeedInfo();
   refreshButtons();
+  refreshTimingInfo();
 }
 
 $("generateTtsBtn").addEventListener("click", async () => {
@@ -1080,6 +1123,7 @@ $("generateTtsBtn").addEventListener("click", async () => {
       `"clip ကြာချိန်နဲ့ ကိုက်အောင် အလိုအလျောက် ညှိမယ်" ခလုတ် နှိပ်နိုင်ပါတယ်။`,
       "ok",
     );
+    maybeAutoAlign();
   } catch (err) {
     showStatus(`${err.message || "အဆင်မပြေဖြစ်သွားပါတယ်။"} ခလုတ်ကို ထပ်နှိပ်ပြီး ပြန်စမ်းနိုင်ပါတယ်။`, "error");
   } finally {
@@ -1107,12 +1151,13 @@ $("narrationInput").addEventListener("change", async (event) => {
     showStatus("အသံဖိုင် တင်ပြီးပေမယ့် ကြာချိန် ဖတ်လို့မရပါဘူး။ ဖွင့်ကြည့်လို့ ရရင် ဆက်သုံးနိုင်ပါတယ်။", "error");
   } else {
     showStatus("ကိုယ်ပိုင်အသံ တင်ပြီးပါပြီ။", "ok");
+    maybeAutoAlign();
   }
 });
 
 
 // ---------- subtitle auto-align (word timestamps) ----------
-async function decodeNarrationChunks() {
+async function decodeNarrationChunks(blob) {
   // Decode the narration and split it into ≤55 s 16 kHz mono WAV chunks,
   // same payload-safe shape as segment audio extraction.
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -1120,7 +1165,7 @@ async function decodeNarrationChunks() {
   const ctx = new AudioCtx();
   let decoded;
   try {
-    decoded = await ctx.decodeAudioData(await state.narrationBlob.arrayBuffer());
+    decoded = await ctx.decodeAudioData(await blob.arrayBuffer());
   } finally {
     ctx.close().catch(() => {});
   }
@@ -1148,24 +1193,49 @@ async function decodeNarrationChunks() {
   });
 }
 
-$("alignBtn").addEventListener("click", async () => {
+function alignFallbackMessage(script) {
+  return state.narrationChunks?.length && state.narrationScript === script
+    ? "အသံနဲ့ ညှိလို့မရလို့ အပိုင်းလိုက် အချိန်ကို သုံးထားပါတယ်"
+    : "အသံနဲ့ ညှိလို့မရလို့ ခန့်မှန်းအချိန်ကို သုံးထားပါတယ်";
+}
+
+/**
+ * Word-timestamp alignment. Runs automatically in the background right
+ * after narration is generated/uploaded (unless the user opted out);
+ * the 🎯 button re-runs it manually. Export stays available meanwhile —
+ * it simply uses whatever cues exist at that moment.
+ */
+async function runAlignment({ automatic }) {
   const script = $("scriptText").value.trim();
-  if (!state.narrationBlob || !script || !$("alignConsent").checked || state.alignBusy) return;
+  const blob = state.narrationBlob;
+  const duration = state.narrationDuration;
+  if (!blob || !script || !(duration > 0) || state.alignBusy) return;
+  state.alignAttemptKey = `${state.narrationId}:${script}`;
+  const token = alignGuard.next();
   const btn = $("alignBtn");
   state.alignBusy = true;
   btn.disabled = true;
   btn.textContent = "အချိန် ညှိနေပါတယ်… ခဏစောင့်ပါ";
+  refreshTimingInfo();
   try {
-    showStatus("ဇာတ်လမ်းပြောအသံကို ပြင်ဆင်နေပါတယ်…", "info", true);
-    const chunks = await decodeNarrationChunks();
+    showStatus(
+      automatic
+        ? "🎯 စာတန်းထိုးအချိန် အလိုအလျောက် ညှိနေပါတယ်…"
+        : "ဇာတ်လမ်းပြောအသံကို ပြင်ဆင်နေပါတယ်…",
+      "info", true,
+    );
+    const chunks = await decodeNarrationChunks(blob);
+    if (!alignGuard.isCurrent(token)) return; // stale: newer state wins
     const words = [];
     let provider = "";
     for (let i = 0; i < chunks.length; i++) {
       if (!chunks[i].audio) continue; // silent piece: no words, offset kept
       showStatus(
-        chunks.length > 1
-          ? `အသံနဲ့ အချိန်ညှိနေပါတယ်… အပိုင်း ${i + 1}/${chunks.length}`
-          : "အသံနဲ့ အချိန်ညှိနေပါတယ်…",
+        automatic
+          ? `🎯 စာတန်းထိုးအချိန် အလိုအလျောက် ညှိနေပါတယ်…${chunks.length > 1 ? ` အပိုင်း ${i + 1}/${chunks.length}` : ""}`
+          : chunks.length > 1
+            ? `အသံနဲ့ အချိန်ညှိနေပါတယ်… အပိုင်း ${i + 1}/${chunks.length}`
+            : "အသံနဲ့ အချိန်ညှိနေပါတယ်…",
         "info", true,
       );
       const response = await fetch("/api/transcribe", {
@@ -1179,12 +1249,15 @@ $("alignBtn").addEventListener("click", async () => {
         }),
       });
       const data = await response.json().catch(() => null);
+      if (!alignGuard.isCurrent(token)) return;
       if (!response.ok) {
         if (data?.code === "NO_TRANSCRIBER") {
-          throw new Error(
+          const err = new Error(
             "Groq / AssemblyAI key မထည့်ရသေးလို့ အသံနဲ့ အချိန်ညှိလို့ မရသေးပါဘူး။ " +
             "Vercel မှာ key ထည့်ပြီးမှ ထပ်စမ်းပါ။ လက်ရှိ စာတန်းထိုး အချိန်ကိုပဲ ဆက်သုံးထားပါတယ်။",
           );
+          err.code = "NO_TRANSCRIBER";
+          throw err;
         }
         throw new Error(
           (data?.error || "အသံကို စာသားပြောင်းလို့ မရခဲ့ပါဘူး။") +
@@ -1200,17 +1273,20 @@ $("alignBtn").addEventListener("click", async () => {
         });
       }
     }
-    const result = alignCuesToWords(script, words, {
-      duration: state.narrationDuration,
-    });
+    if (!alignGuard.isCurrent(token)) return;
+    const result = alignCuesToWords(script, words, { duration });
     if (!result) {
       // Burmese ASR is weak (Whisper especially): never apply a bad match.
-      showStatus(
-        "အသံကို မှတ်မိမှု အားနည်းလို့ အချိန်ညှိတာ မအောင်မြင်ပါဘူး။ " +
-        "လက်ရှိ စာတန်းထိုး အချိန်ကိုပဲ ဆက်သုံးထားပါတယ်။ " +
-        "AssemblyAI key ထည့်ထားရင် ပိုကောင်းနိုင်ပါတယ်။",
-        "error",
-      );
+      if (automatic) {
+        showStatus(alignFallbackMessage(script), "info");
+      } else {
+        showStatus(
+          "အသံကို မှတ်မိမှု အားနည်းလို့ အချိန်ညှိတာ မအောင်မြင်ပါဘူး။ " +
+          "လက်ရှိ စာတန်းထိုး အချိန်ကိုပဲ ဆက်သုံးထားပါတယ်။ " +
+          "AssemblyAI key ထည့်ထားရင် ပိုကောင်းနိုင်ပါတယ်။",
+          "error",
+        );
+      }
       return;
     }
     state.alignedCues = result.cues;
@@ -1218,23 +1294,62 @@ $("alignBtn").addEventListener("click", async () => {
     refreshTimingInfo();
     updateSubtitlePreview();
     showStatus(
-      `အသံနဲ့ စာတန်းထိုး အချိန် ညှိပြီးပါပြီ (${provider === "assemblyai" ? "AssemblyAI" : "Groq"}၊ ` +
-      `စာသား ${Math.round(result.matchRatio * 100)}% ကိုက်ပါတယ်)။ ` +
-      "ထုတ်တဲ့ ဗီဒီယိုနဲ့ SRT မှာ ဒီအချိန်ကိုပဲ သုံးပါမယ်။",
+      automatic
+        ? `✅ စာတန်းထိုးအချိန် အသံနဲ့ ညှိပြီးပါပြီ (${provider === "assemblyai" ? "AssemblyAI" : "Groq"}၊ ` +
+          `စာသား ${Math.round(result.matchRatio * 100)}% ကိုက်ပါတယ်)`
+        : `အသံနဲ့ စာတန်းထိုး အချိန် ညှိပြီးပါပြီ (${provider === "assemblyai" ? "AssemblyAI" : "Groq"}၊ ` +
+          `စာသား ${Math.round(result.matchRatio * 100)}% ကိုက်ပါတယ်)။ ` +
+          "ထုတ်တဲ့ ဗီဒီယိုနဲ့ SRT မှာ ဒီအချိန်ကိုပဲ သုံးပါမယ်။",
       "ok",
     );
   } catch (err) {
-    showStatus(
-      err?.message && /[က-႟]/.test(err.message)
-        ? err.message
-        : "အချိန်ညှိတာ အဆင်မပြေဖြစ်သွားပါတယ်။ လက်ရှိ စာတန်းထိုး အချိန်ကိုပဲ ဆက်သုံးထားပါတယ်။",
-      "error",
-    );
+    if (!alignGuard.isCurrent(token)) return;
+    if (automatic && err?.code === "NO_TRANSCRIBER") {
+      // No transcriber keys: keep chunk timing, mention it only once.
+      if (!state.autoAlignNoTranscriberNoted) {
+        state.autoAlignNoTranscriberNoted = true;
+        showStatus(
+          "Groq / AssemblyAI key မရှိသေးလို့ အသံနဲ့ အလိုအလျောက် မညှိနိုင်သေးပါ။ " +
+          `${alignFallbackMessage(script)}။`,
+          "info",
+        );
+      } else {
+        clearStatus();
+      }
+    } else if (automatic) {
+      showStatus(alignFallbackMessage(script), "info");
+    } else {
+      showStatus(
+        err?.message && /[က-႟]/.test(err.message)
+          ? err.message
+          : "အချိန်ညှိတာ အဆင်မပြေဖြစ်သွားပါတယ်။ လက်ရှိ စာတန်းထိုး အချိန်ကိုပဲ ဆက်သုံးထားပါတယ်။",
+        "error",
+      );
+    }
   } finally {
-    state.alignBusy = false;
-    btn.textContent = "🎯 အသံနဲ့ စာတန်းထိုး အချိန်ညှိမယ်";
-    refreshButtons();
+    // Only the current run may reset the busy state; a stale run that
+    // finishes late must not unlock a newer run (or vice versa).
+    if (alignGuard.isCurrent(token)) {
+      state.alignBusy = false;
+      btn.textContent = "🎯 အသံနဲ့ စာတန်းထိုး အချိန်ညှိမယ်";
+      refreshButtons();
+      refreshTimingInfo();
+    }
   }
+}
+
+function maybeAutoAlign() {
+  if (!$("autoAlign").checked || state.alignBusy) return;
+  const script = $("scriptText").value.trim();
+  if (!state.narrationBlob || !script || !(state.narrationDuration > 0)) return;
+  // Never auto-align the same narration + script twice.
+  if (state.alignAttemptKey === `${state.narrationId}:${script}`) return;
+  if (state.alignedCues?.length && state.alignedScript === script) return;
+  void runAlignment({ automatic: true });
+}
+
+$("alignBtn").addEventListener("click", () => {
+  void runAlignment({ automatic: false });
 });
 
 // Manual offset + timed preview share the same cue list as export/SRT.
@@ -2450,7 +2565,9 @@ $("restartBtn").addEventListener("click", () => {
   $("scriptConsent").checked = false;
   $("ttsConsent").checked = false;
   $("aiThumbnailConsent").checked = false;
-  $("alignConsent").checked = false;
+  invalidateAlignment();
+  state.narrationId += 1;
+  state.alignAttemptKey = null;
   $("subtitleOffsetRange").value = "0";
   $("narrationWrap").hidden = true;
   $("resultWrap").hidden = true;

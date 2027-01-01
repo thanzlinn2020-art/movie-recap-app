@@ -749,3 +749,17 @@ export function fontFamilyFromFileName(fileName, suffix = "") {
 export function isSupportedFontFile(fileName) {
   return /\.(ttf|otf|woff|woff2)$/i.test(String(fileName || ""));
 }
+
+/**
+ * Latest-wins token guard for async work: starting a new run (or
+ * invalidating) makes every earlier token stale, so a slow background
+ * job can never overwrite newer state.
+ */
+export function createLatestToken() {
+  let current = 0;
+  return {
+    next() { current += 1; return current; },
+    invalidate() { current += 1; },
+    isCurrent(token) { return token === current; },
+  };
+}

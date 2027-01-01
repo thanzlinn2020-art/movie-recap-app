@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   formatSrtTime, splitCues, buildSrt, cueTimeline,
   encodeWav, base64DecodedSize, estimateNarrationSeconds,
+  createLatestToken,
 } from "../public/utils.js";
 
 test("formatSrtTime formats HH:MM:SS,mmm", () => {
@@ -406,4 +407,17 @@ test("buildSrtFromCues renders explicit cue times", () => {
   assert.match(srt, /00:00:00,500 --> 00:00:02,400/);
   assert.match(srt, /00:00:03,000 --> 00:00:05,000/);
   assert.equal(buildSrtFromCues([]), "");
+});
+
+test("createLatestToken makes earlier runs stale", () => {
+  const guard = createLatestToken();
+  const first = guard.next();
+  assert.equal(guard.isCurrent(first), true);
+  const second = guard.next();
+  assert.equal(guard.isCurrent(first), false);
+  assert.equal(guard.isCurrent(second), true);
+  guard.invalidate();
+  assert.equal(guard.isCurrent(second), false);
+  const third = guard.next();
+  assert.equal(guard.isCurrent(third), true);
 });
