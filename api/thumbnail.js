@@ -11,7 +11,7 @@ import {
 const MAX_SCRIPT_CHARS = 4000;
 const MAX_FRAME_B64_CHARS = 1_600_000; // request stays under Vercel's 4.5 MB cap
 const MAX_IMAGE_B64_CHARS = 4_200_000; // response stays under Vercel's cap
-const ASPECTS = new Set(["16:9", "9:16"]);
+const ASPECTS = new Set(["16:9", "9:16", "3:4"]);
 
 export const THUMBNAIL_STYLES = {
   excite: "exciting, dramatic, high-energy, shocked expressive faces, bold cinematic lighting",

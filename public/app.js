@@ -2536,7 +2536,15 @@ function scheduleAiRecompose() {
   aiRecomposeTimer = setTimeout(() => composeThumbnail("ai", { announce: false }), 250);
 }
 $("thumbnailTitle").addEventListener("input", scheduleAiRecompose);
-$("thumbnailSizeSelect").addEventListener("change", scheduleAiRecompose);
+// Size change re-composites whichever thumbnail exists (AI or manual frame),
+// so switching to e.g. 3:4 Poster updates preview + download immediately.
+$("thumbnailSizeSelect").addEventListener("change", () => {
+  if (state.thumbnailSource === "ai" && state.aiThumbnailImage) scheduleAiRecompose();
+  else if (state.thumbnailSource === "frame" && state.thumbnailBlob) {
+    clearTimeout(aiRecomposeTimer);
+    aiRecomposeTimer = setTimeout(() => composeThumbnail("frame", { announce: false }), 250);
+  }
+});
 $("thumbnailGradient").addEventListener("change", scheduleAiRecompose);
 $("fontFamilySelect").addEventListener("change", scheduleAiRecompose);
 $("fontSizeRange").addEventListener("input", scheduleAiRecompose);
@@ -2613,7 +2621,11 @@ async function generateAiThumbnail() {
   showStatus("AI က ခေါင်းစဉ် ၅ ခုနဲ့ နောက်ခံပုံ ထုတ်နေပါတယ်။ တစ်မိနစ်လောက် ကြာနိုင်ပါတယ် — screen ဖွင့်ထားပေးပါ။", "info", true);
   try {
     const frame = await captureFrameForAi();
-    const aspect = $("thumbnailSizeSelect").value === "1080x1920" ? "9:16" : "16:9";
+    const aspect = {
+      "1280x720": "16:9",
+      "1080x1920": "9:16",
+      "1080x1440": "3:4",
+    }[$("thumbnailSizeSelect").value] || "16:9";
     const res = await fetch("/api/thumbnail", {
       method: "POST",
       headers: { "Content-Type": "application/json" },

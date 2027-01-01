@@ -194,7 +194,7 @@ test("thumbnail handler returns AI image on success", async () => {
     const res = mockRes();
     await thumbnailHandler(
       { method: "POST", body: {
-        consent: true, script: "ဇာတ်လမ်း", aspect: "16:9", style: "excite",
+        consent: true, script: "ဇာတ်လမ်း", aspect: "3:4", style: "excite",
         frame: { mimeType: "image/jpeg", data: "aGVsbG8=" },
       } },
       res,
@@ -203,7 +203,7 @@ test("thumbnail handler returns AI image on success", async () => {
     const data = JSON.parse(res.body);
     assert.equal(data.image.mimeType, "image/png");
     assert.equal(data.imageError, null);
-    assert.equal(imageBody.generationConfig.imageConfig.aspectRatio, "16:9");
+    assert.equal(imageBody.generationConfig.imageConfig.aspectRatio, "3:4");
     assert.deepEqual(imageBody.generationConfig.responseModalities, ["IMAGE"]);
     assert.match(imageBody.contents[0].parts.at(-1).text, /ABSOLUTELY NO text/);
   } finally {
