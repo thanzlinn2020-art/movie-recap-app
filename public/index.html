@@ -222,6 +222,7 @@
 
     <div id="editStage" class="edit-stage">
       <video id="editVideo" playsinline preload="metadata"></video>
+      <canvas id="editPreviewCanvas" class="edit-preview-canvas" aria-label="ထုတ်မယ့် ဗီဒီယို နမူနာ"></canvas>
       <div id="blurOverlay" class="blur-overlay" aria-label="ဝေဝါးကွက် ဆွဲရန် နေရာ">
         <div id="blurRect" class="blur-rect" hidden></div>
       </div>
@@ -238,6 +239,31 @@
       <button type="button" id="playTrimBtn" class="btn btn-small">▶ ဖြတ်ထားတဲ့ အပိုင်း ကြည့်မယ်</button>
       <span id="editInfo" class="info"></span>
     </div>
+
+    <h3>ဗီဒီယို အရွယ်အစား / Crop</h3>
+    <label class="field-label" for="aspectSelect">ထုတ်မယ့် ပုံစံ အချိုး (aspect)</label>
+    <select id="aspectSelect">
+      <option value="original" selected>မူရင်းအတိုင်း</option>
+      <option value="9:16">9:16 — TikTok / Reels (ဒေါင်လိုက်)</option>
+      <option value="16:9">16:9 — YouTube (အလျားလိုက်)</option>
+      <option value="1:1">1:1 — စတုရန်း</option>
+      <option value="4:5">4:5 — Facebook / Instagram</option>
+    </select>
+    <label class="field-label" for="fitModeSelect">နေရာချပုံ</label>
+    <select id="fitModeSelect">
+      <option value="blur">နောက်ခံ blur ဖြည့်မယ် — ဗီဒီယို အပြည့်မြင်ရပြီး လွတ်နေတဲ့နေရာကို ဝေဝါးနောက်ခံ ဖြည့်မယ်</option>
+      <option value="crop" selected>Crop ဖြတ်မယ် — ဘောင်အပြည့် ဖြည့်ပြီး ပိုနေတာ ဖြတ်မယ်</option>
+      <option value="bars">အမည်းဘောင် ဖြည့်မယ် — ဗီဒီယို အပြည့်မြင်ရပြီး လွတ်နေတဲ့နေရာ အမည်း</option>
+    </select>
+    <label class="field-label" for="zoomRange">Zoom ချဲ့ကြည့်မယ် <span id="zoomVal" class="info"></span></label>
+    <input id="zoomRange" type="range" min="100" max="250" step="5" value="100">
+    <label class="field-label" for="panXRange">ဘယ်–ညာ နေရာ ရွှေ့မယ် <span id="panXVal" class="info"></span></label>
+    <input id="panXRange" type="range" min="-100" max="100" step="1" value="0">
+    <label class="field-label" for="panYRange">အပေါ်–အောက် နေရာ ရွှေ့မယ် <span id="panYVal" class="info"></span></label>
+    <input id="panYRange" type="range" min="-100" max="100" step="1" value="0">
+    <button type="button" id="resetFramingBtn" class="btn btn-ghost btn-block">Zoom / နေရာ ပြန်ညှိမယ် (အလယ်တည့်တည့်)</button>
+    <p id="framingInfo" class="info" aria-live="polite"></p>
+    <p class="info">အပေါ်က နမူနာပုံက ထုတ်မယ့် ဘောင်အတိုင်း ပြထားတာပါ။ ဥပမာ အလျားလိုက် ဗီဒီယိုကို 9:16 ပြောင်းရင် “နောက်ခံ blur ဖြည့်မယ်” က TikTok မှာ မြင်ရတဲ့ ပုံစံမျိုး ဖြစ်ပြီး “Crop ဖြတ်မယ်” က အလယ်ပိုင်းကိုပဲ အပြည့်ပြပါမယ်။ ရွေးထားတာကို မှတ်ထားပေးပါမယ်။</p>
 
     <h3>ဖြတ်မယ့် အချိန်</h3>
     <label class="field-label" for="trimStart">စမယ့် စက္ကန့် <span id="trimStartVal" class="info"></span></label>
@@ -269,7 +295,7 @@
     </select>
 
     <h3>ဝေဝါးကွက်</h3>
-    <p class="info">မျက်နှာ ဒါမှမဟုတ် စာသားကို ဖုံးချင်ရင် ခလုတ်နှိပ်ပြီး ဗီဒီယိုပေါ်မှာ လက်ချောင်းနဲ့ ဆွဲပါ။</p>
+    <p class="info">မျက်နှာ ဒါမှမဟုတ် စာသားကို ဖုံးချင်ရင် ခလုတ်နှိပ်ပြီး နမူနာပုံပေါ်မှာ လက်ချောင်းနဲ့ ဆွဲပါ။ ကွက်က ထုတ်မယ့် ဘောင်ပေါ်က နေရာအတိုင်း သတ်မှတ်တာမို့ aspect / crop ပြောင်းရင် ကွက်နေရာ ပြန်စစ်ပေးပါ။</p>
     <div class="row-between">
       <button type="button" id="drawBlurBtn" class="btn btn-small" aria-pressed="false">ဝေဝါးကွက် ဆွဲမယ်</button>
       <button type="button" id="clearBlurBtn" class="btn btn-small btn-ghost">ဝေဝါးကွက် ဖျက်မယ်</button>

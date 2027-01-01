@@ -763,3 +763,82 @@ export function createLatestToken() {
     isCurrent(token) { return token === current; },
   };
 }
+
+/**
+ * Output framing: aspect presets, background-blur fill and crop.
+ * Modes: "blur" (fit inside, blurred copy fills the background),
+ * "crop" (fill the frame, overflow cropped), "bars" (fit, black bars).
+ */
+export const FRAMING_ASPECTS = ["original", "9:16", "16:9", "1:1", "4:5"];
+export const FRAMING_MODES = ["blur", "crop", "bars"];
+
+const ASPECT_SIZES = {
+  "9:16": [720, 1280],
+  "16:9": [1280, 720],
+  "1:1": [1080, 1080],
+  "4:5": [1080, 1350],
+};
+
+/**
+ * Export pixel size for an aspect preset. "original" keeps the source
+ * aspect with the long edge capped at 1280; all sizes are even.
+ */
+export function outputSizeForAspect(aspect, srcW, srcH) {
+  const preset = ASPECT_SIZES[aspect];
+  if (preset) return { w: preset[0], h: preset[1] };
+  const w0 = Number(srcW) > 0 ? Number(srcW) : 720;
+  const h0 = Number(srcH) > 0 ? Number(srcH) : 1280;
+  const scale = Math.min(1, 1280 / Math.max(w0, h0));
+  return {
+    w: Math.max(2, Math.round((w0 * scale) / 2) * 2),
+    h: Math.max(2, Math.round((h0 * scale) / 2) * 2),
+  };
+}
+
+/**
+ * Framing math for drawing a srcW×srcH frame into an outW×outH output.
+ * `zoom` 1–2.5 scales the foreground; `panX`/`panY` −1..1 position it
+ * (0 = centred, ±1 = pushed fully to that side within the slack/overflow).
+ * Returns { mode, zoom, panX, panY, bg, fg, source } where bg/fg are
+ * destination rects {dx, dy, dw, dh} in output pixels (bg only in blur
+ * mode, oversized so the blur has no hard edges) and source is the
+ * visible region of the original frame {x, y, w, h} in source pixels.
+ */
+export function computeFraming(srcW, srcH, outW, outH, mode = "crop", zoom = 1, panX = 0, panY = 0) {
+  const sw = Number(srcW) > 0 ? Number(srcW) : 16;
+  const sh = Number(srcH) > 0 ? Number(srcH) : 9;
+  const ow = Number(outW) > 0 ? Number(outW) : 720;
+  const oh = Number(outH) > 0 ? Number(outH) : 1280;
+  const m = FRAMING_MODES.includes(mode) ? mode : "crop";
+  const z = clamp(Number(zoom) || 1, 1, 2.5);
+  const px = clamp(Number(panX) || 0, -1, 1);
+  const py = clamp(Number(panY) || 0, -1, 1);
+
+  const baseScale = m === "crop"
+    ? Math.max(ow / sw, oh / sh) // cover
+    : Math.min(ow / sw, oh / sh); // contain (blur / bars)
+  const dw = sw * baseScale * z;
+  const dh = sh * baseScale * z;
+  // One formula for fit and overflow: pan slides within |slack| either way.
+  const dx = (ow - dw) / 2 + (px * Math.abs(ow - dw)) / 2;
+  const dy = (oh - dh) / 2 + (py * Math.abs(oh - dh)) / 2;
+  const fg = { dx, dy, dw, dh };
+
+  let bg = null;
+  if (m === "blur") {
+    // Cover the frame, then oversize 15% so blurred edges stay covered.
+    const bgScale = Math.max(ow / sw, oh / sh) * 1.15;
+    const bw = sw * bgScale;
+    const bh = sh * bgScale;
+    bg = { dx: (ow - bw) / 2, dy: (oh - bh) / 2, dw: bw, dh: bh };
+  }
+
+  // Visible part of the source frame inside the output.
+  const sx = clamp(((0 - dx) / dw) * sw, 0, sw);
+  const sy = clamp(((0 - dy) / dh) * sh, 0, sh);
+  const ex = clamp(((ow - dx) / dw) * sw, 0, sw);
+  const ey = clamp(((oh - dy) / dh) * sh, 0, sh);
+  const source = { x: sx, y: sy, w: Math.max(0, ex - sx), h: Math.max(0, ey - sy) };
+
+  return { mode: m, zoom: z, panX: px, panY: py, bg, fg, source };
+}

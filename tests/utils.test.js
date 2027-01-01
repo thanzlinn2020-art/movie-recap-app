@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   formatSrtTime, splitCues, buildSrt, cueTimeline,
   encodeWav, base64DecodedSize, estimateNarrationSeconds,
-  createLatestToken,
+  createLatestToken, computeFraming, outputSizeForAspect,
 } from "../public/utils.js";
 
 test("formatSrtTime formats HH:MM:SS,mmm", () => {
@@ -420,4 +420,80 @@ test("createLatestToken makes earlier runs stale", () => {
   assert.equal(guard.isCurrent(second), false);
   const third = guard.next();
   assert.equal(guard.isCurrent(third), true);
+});
+
+test("outputSizeForAspect presets and original cap", () => {
+  assert.deepEqual(outputSizeForAspect("9:16", 1920, 1080), { w: 720, h: 1280 });
+  assert.deepEqual(outputSizeForAspect("16:9", 1080, 1920), { w: 1280, h: 720 });
+  assert.deepEqual(outputSizeForAspect("1:1", 1920, 1080), { w: 1080, h: 1080 });
+  assert.deepEqual(outputSizeForAspect("4:5", 1920, 1080), { w: 1080, h: 1350 });
+  assert.deepEqual(outputSizeForAspect("original", 1920, 1080), { w: 1280, h: 720 });
+  assert.deepEqual(outputSizeForAspect("original", 1080, 1920), { w: 720, h: 1280 });
+  assert.deepEqual(outputSizeForAspect("original", 640, 480), { w: 640, h: 480 });
+  assert.deepEqual(outputSizeForAspect("bogus", 0, 0), { w: 720, h: 1280 });
+});
+
+test("computeFraming blur fill: 16:9 into 9:16 fits width, bg covers", () => {
+  const f = computeFraming(1920, 1080, 720, 1280, "blur");
+  assert.equal(f.fg.dw, 720);
+  assert.equal(f.fg.dh, 405);
+  assert.equal(f.fg.dx, 0);
+  assert.equal(f.fg.dy, (1280 - 405) / 2);
+  // Background covers the whole output with oversize for blur edges.
+  assert.ok(f.bg.dw >= 720 && f.bg.dh >= 1280);
+  assert.ok(f.bg.dx <= 0 && f.bg.dy <= 0);
+  assert.ok(f.bg.dx + f.bg.dw >= 720 && f.bg.dy + f.bg.dh >= 1280);
+  // Whole source visible in fit mode.
+  assert.deepEqual(f.source, { x: 0, y: 0, w: 1920, h: 1080 });
+});
+
+test("computeFraming crop: 16:9 into 9:16 fills height, crops sides", () => {
+  const f = computeFraming(1920, 1080, 720, 1280, "crop");
+  assert.equal(f.bg, null);
+  assert.equal(f.fg.dh, 1280);
+  assert.ok(f.fg.dw > 720);
+  assert.equal(f.fg.dy, 0);
+  assert.ok(Math.abs(f.fg.dx - (720 - f.fg.dw) / 2) < 1e-9); // centred
+  assert.equal(f.source.h, 1080);
+  assert.ok(f.source.w < 1920 && f.source.x > 0);
+  assert.ok(Math.abs(f.source.x - (1920 - f.source.w) / 2) < 1e-6);
+});
+
+test("computeFraming bars: 9:16 into 16:9 fits height, no bg", () => {
+  const f = computeFraming(1080, 1920, 1280, 720, "bars");
+  assert.equal(f.bg, null);
+  assert.equal(f.fg.dh, 720);
+  assert.equal(f.fg.dw, 405);
+  assert.equal(f.fg.dx, (1280 - 405) / 2);
+  assert.equal(f.fg.dy, 0);
+});
+
+test("computeFraming original aspect is identity at zoom 1", () => {
+  const f = computeFraming(1280, 720, 1280, 720, "crop");
+  assert.deepEqual(f.fg, { dx: 0, dy: 0, dw: 1280, dh: 720 });
+  assert.deepEqual(f.source, { x: 0, y: 0, w: 1280, h: 720 });
+});
+
+test("computeFraming zoom and pan clamp to the slack/overflow", () => {
+  // Zoom scales the foreground.
+  const z = computeFraming(1920, 1080, 720, 1280, "blur", 2);
+  assert.equal(z.fg.dw, 1440);
+  assert.equal(z.fg.dh, 810);
+  // Zoom clamps to 1–2.5, pan clamps to −1..1.
+  const c = computeFraming(1920, 1080, 720, 1280, "crop", 99, 5, -5);
+  assert.equal(c.zoom, 2.5);
+  assert.equal(c.panX, 1);
+  assert.equal(c.panY, -1);
+  // Pan extremes align edges exactly (crop overflow).
+  const left = computeFraming(1920, 1080, 720, 1280, "crop", 1, 1, 0);
+  assert.equal(left.fg.dx, 0);
+  const right = computeFraming(1920, 1080, 720, 1280, "crop", 1, -1, 0);
+  assert.equal(right.fg.dx, 720 - right.fg.dw);
+  // Pan extremes in fit mode push the picture to the frame edge.
+  const fitDown = computeFraming(1920, 1080, 720, 1280, "blur", 1, 0, 1);
+  assert.equal(fitDown.fg.dy, 1280 - fitDown.fg.dh);
+  const fitUp = computeFraming(1920, 1080, 720, 1280, "blur", 1, 0, -1);
+  assert.equal(fitUp.fg.dy, 0);
+  // Unknown mode falls back to crop.
+  assert.equal(computeFraming(1920, 1080, 720, 1280, "nope").mode, "crop");
 });

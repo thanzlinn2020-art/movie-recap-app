@@ -6,7 +6,8 @@ import {
   effectiveDuration, appliedPlaybackRate, autoFitSpeed, clampSubtitlePos,
   segmentCount, audioChunkRanges, splitSamples, frameCountForSegment,
   framesForChunk, snapSubtitlePos, fontFamilyFromFileName, isSupportedFontFile,
-  createLatestToken,
+  createLatestToken, computeFraming, outputSizeForAspect,
+  FRAMING_ASPECTS, FRAMING_MODES,
 } from "./utils.js";
 
 const $ = (id) => document.getElementById(id);
@@ -57,6 +58,21 @@ const state = {
   alignAttemptKey: null, // "narrationId:script" last auto/manual attempt
   autoAlignNoTranscriberNoted: false, // 501 note shown once per session
   flip: false,
+  // Output framing (aspect / background-blur fill / crop), persisted.
+  framing: (() => {
+    const fallback = { aspect: "original", fit: "crop", zoom: 1, panX: 0, panY: 0 };
+    try {
+      const saved = JSON.parse(localStorage.getItem("framingSettings") || "null");
+      if (!saved || typeof saved !== "object") return fallback;
+      return {
+        aspect: FRAMING_ASPECTS.includes(saved.aspect) ? saved.aspect : "original",
+        fit: FRAMING_MODES.includes(saved.fit) ? saved.fit : "crop",
+        zoom: clamp(Number(saved.zoom) || 1, 1, 2.5),
+        panX: clamp(Number(saved.panX) || 0, -1, 1),
+        panY: clamp(Number(saved.panY) || 0, -1, 1),
+      };
+    } catch { return fallback; }
+  })(),
   subtitlePos: { x: 0.5, y: 0.9 }, // dragged subtitle centre, normalized
   thumbnailBlob: null,
   thumbnailUrl: null,
@@ -64,7 +80,7 @@ const state = {
   aiThumbnailImage: null, // HTMLImageElement drawn by Gemini (no text in it)
   aiThumbnailUrl: null,
   aiThumbnailBusy: false,
-  blurRect: null, // normalized {x, y, w, h} relative to video content box
+  blurRect: null, // normalized {x, y, w, h} relative to the OUTPUT frame
   drawingBlur: false,
   resultBlob: null,
   resultUrl: null,
@@ -261,6 +277,7 @@ function goToStep(step) {
     return;
   }
   state.step = step;
+  if (step !== 4) $("editVideo").pause(); // preview loop stops itself too
   for (let i = 1; i <= 4; i++) $(`step${i}`).hidden = i !== step;
   document.querySelectorAll("#stepIndicator button").forEach((btn) => {
     const n = Number(btn.dataset.goto);
@@ -1398,17 +1415,8 @@ function refreshVolumeLabels() {
 function setupEditStep() {
   const video = $("editVideo");
   if (state.videoUrl && video.src !== state.videoUrl) video.src = state.videoUrl;
-  const stage = $("editStage");
-  if (state.videoWidth && state.videoHeight) {
-    stage.style.aspectRatio = `${state.videoWidth} / ${state.videoHeight}`;
-    stage.style.maxHeight = "62vh";
-    stage.style.margin = "0 auto";
-    if (state.videoHeight > state.videoWidth) {
-      stage.style.width = `min(100%, calc(62vh * ${state.videoWidth} / ${state.videoHeight}))`;
-    } else {
-      stage.style.width = "100%";
-    }
-  }
+  syncFramingUi();
+  applyStageFraming();
   for (const id of ["trimStart", "trimEnd"]) {
     $(id).max = String(Math.max(0.1, segmentLength()));
   }
@@ -1438,21 +1446,27 @@ function setupEditStep() {
   refreshSpeedInfo();
   refreshTrimLabels();
   refreshVolumeLabels();
-  requestAnimationFrame(renderBlurRect);
+  markPreviewDirty();
+  startPreviewLoop();
+  requestAnimationFrame(() => {
+    renderBlurRect();
+    updateSubtitlePreview();
+  });
 }
 
 function currentFilterCss() {
   return FILTERS[$("filterSelect").value] || "none";
 }
 function applyFilterPreview() {
-  $("editVideo").style.filter = currentFilterCss();
+  // Filter is baked into the preview canvas draw (same as export).
+  markPreviewDirty();
 }
 $("filterSelect").addEventListener("change", applyFilterPreview);
 
 function applyFlipPreview() {
   state.flip = $("flipToggle").checked;
-  $("editVideo").classList.toggle("flipped", state.flip);
   $("videoPreview").classList.toggle("flipped", state.flip);
+  markPreviewDirty();
 }
 $("flipToggle").addEventListener("change", () => {
   applyFlipPreview();
@@ -1463,6 +1477,136 @@ $("flipToggle").addEventListener("change", () => {
     "ok",
   );
 });
+
+// ---------- output framing: aspect / background blur / crop ----------
+// The Step 4 preview is a canvas drawn with the SAME drawFramedFrame()
+// as export, so aspect, blur-fill, crop, zoom/pan, flip and filter in
+// the preview are exactly what gets rendered. Subtitle drag and the
+// blur rectangle are positioned relative to this output frame.
+let previewDirty = true;
+let previewLoopRunning = false;
+function markPreviewDirty() { previewDirty = true; }
+
+function currentOutputSize() {
+  return outputSizeForAspect(
+    state.framing.aspect, state.videoWidth || 720, state.videoHeight || 1280,
+  );
+}
+function currentFraming(outW, outH) {
+  const f = state.framing;
+  // Flip mirrors the whole frame layer; negating pan keeps the sliders
+  // moving the picture in the same on-screen direction when flipped.
+  return computeFraming(
+    state.videoWidth || outW, state.videoHeight || outH, outW, outH,
+    f.fit, f.zoom, state.flip ? -f.panX : f.panX, f.panY,
+  );
+}
+function saveFraming() {
+  try { localStorage.setItem("framingSettings", JSON.stringify(state.framing)); }
+  catch { /* private mode */ }
+}
+const FIT_LABELS = {
+  blur: "နောက်ခံ blur ဖြည့်မယ်",
+  crop: "Crop ဖြတ်မယ်",
+  bars: "အမည်းဘောင် ဖြည့်မယ်",
+};
+function syncFramingUi() {
+  const f = state.framing;
+  $("aspectSelect").value = f.aspect;
+  $("fitModeSelect").value = f.fit;
+  $("zoomRange").value = String(Math.round(f.zoom * 100));
+  $("panXRange").value = String(Math.round(f.panX * 100));
+  $("panYRange").value = String(Math.round(f.panY * 100));
+  $("zoomVal").textContent = `(${f.zoom.toFixed(2)}×)`;
+  $("panXVal").textContent = `(${Math.round(f.panX * 100)}%)`;
+  $("panYVal").textContent = `(${Math.round(f.panY * 100)}%)`;
+  const { w, h } = currentOutputSize();
+  const aspectLabel = f.aspect === "original" ? "မူရင်းအတိုင်း" : f.aspect;
+  $("framingInfo").textContent =
+    `ထုတ်မယ့် အရွယ် ${w}×${h} (${aspectLabel}) · ${FIT_LABELS[f.fit]}` +
+    (f.zoom > 1 ? ` · Zoom ${f.zoom.toFixed(2)}×` : "");
+}
+/** Size the stage to the output aspect and the preview canvas to match. */
+function applyStageFraming() {
+  const stage = $("editStage");
+  const { w, h } = currentOutputSize();
+  stage.style.aspectRatio = `${w} / ${h}`;
+  stage.style.maxHeight = "62vh";
+  stage.style.margin = "0 auto";
+  stage.style.width = h > w ? `min(100%, calc(62vh * ${w} / ${h}))` : "100%";
+  // Preview resolution: reduced for phone performance (export is full).
+  const scale = Math.min(1, 540 / w, 720 / h);
+  const canvas = $("editPreviewCanvas");
+  canvas.width = Math.max(2, Math.round(w * scale));
+  canvas.height = Math.max(2, Math.round(h * scale));
+  markPreviewDirty();
+}
+function drawPreviewFrame() {
+  const video = $("editVideo");
+  const canvas = $("editPreviewCanvas");
+  if (!video.videoWidth || video.readyState < 2) return;
+  const ctx = canvas.getContext("2d");
+  drawFramedFrame(ctx, video, canvas.width, canvas.height,
+    currentFraming(canvas.width, canvas.height), currentFilterCss(), state.flip);
+  previewDirty = false;
+}
+function startPreviewLoop() {
+  if (previewLoopRunning) return;
+  previewLoopRunning = true;
+  let lastDrawAt = 0;
+  const tick = (now) => {
+    if (state.step !== 4) { previewLoopRunning = false; return; }
+    const video = $("editVideo");
+    // Only redraw while playing (throttled to ~30fps — the blur pass is
+    // the expensive part) or when something changed; idle preview is free.
+    const playing = !video.paused && !video.ended;
+    if (previewDirty || (playing && now - lastDrawAt >= 33)) {
+      drawPreviewFrame();
+      lastDrawAt = now;
+    }
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+function onFramingChanged() {
+  saveFraming();
+  syncFramingUi();
+  applyStageFraming();
+  requestAnimationFrame(() => {
+    updateSubtitlePreview();
+    renderBlurRect();
+  });
+}
+$("aspectSelect").addEventListener("change", () => {
+  state.framing.aspect = $("aspectSelect").value;
+  onFramingChanged();
+});
+$("fitModeSelect").addEventListener("change", () => {
+  state.framing.fit = $("fitModeSelect").value;
+  onFramingChanged();
+});
+$("zoomRange").addEventListener("input", () => {
+  state.framing.zoom = clamp(Number($("zoomRange").value) / 100, 1, 2.5);
+  onFramingChanged();
+});
+$("panXRange").addEventListener("input", () => {
+  state.framing.panX = clamp(Number($("panXRange").value) / 100, -1, 1);
+  onFramingChanged();
+});
+$("panYRange").addEventListener("input", () => {
+  state.framing.panY = clamp(Number($("panYRange").value) / 100, -1, 1);
+  onFramingChanged();
+});
+$("resetFramingBtn").addEventListener("click", () => {
+  state.framing.zoom = 1;
+  state.framing.panX = 0;
+  state.framing.panY = 0;
+  onFramingChanged();
+  showStatus("Zoom နဲ့ နေရာကို အလယ်တည့်တည့် ပြန်ထားလိုက်ပါပြီ။", "ok");
+});
+for (const eventName of ["loadeddata", "seeked", "canplay"]) {
+  $("editVideo").addEventListener(eventName, markPreviewDirty);
+}
 
 // ---------- subtitle / thumbnail font style ----------
 function subtitleStyle() {
@@ -1814,20 +1958,10 @@ $("editVideo").addEventListener("pause", () => { $("playTrimBtn").textContent = 
 
 // ---------- blur rectangle ----------
 function contentRect() {
+  // The stage IS the output frame now (preview canvas fills it), so
+  // subtitle drag / blur-rectangle coordinates are output-relative.
   const stage = $("editStage");
-  const w = stage.clientWidth;
-  const h = stage.clientHeight;
-  if (!state.videoWidth || !state.videoHeight || !w || !h) {
-    return { x: 0, y: 0, w, h };
-  }
-  const videoRatio = state.videoWidth / state.videoHeight;
-  const stageRatio = w / h;
-  if (videoRatio > stageRatio) {
-    const ch = w / videoRatio;
-    return { x: 0, y: (h - ch) / 2, w, h: ch };
-  }
-  const cw = h * videoRatio;
-  return { x: (w - cw) / 2, y: 0, w: cw, h };
+  return { x: 0, y: 0, w: stage.clientWidth, h: stage.clientHeight };
 }
 function renderBlurRect() {
   const el = $("blurRect");
@@ -1839,7 +1973,10 @@ function renderBlurRect() {
   el.style.width = `${state.blurRect.w * c.w}px`;
   el.style.height = `${state.blurRect.h * c.h}px`;
 }
-window.addEventListener("resize", renderBlurRect);
+window.addEventListener("resize", () => {
+  renderBlurRect();
+  markPreviewDirty();
+});
 
 $("drawBlurBtn").addEventListener("click", () => {
   state.drawingBlur = !state.drawingBlur;
@@ -1971,21 +2108,43 @@ function drawBurnedSubtitle(ctx, W, H, text, style = subtitleStyle()) {
   });
 }
 
-/** Draw a video frame onto a canvas, applying filter + optional flip. */
-function drawVideoFrame(ctx, video, W, H, filterCss, flip) {
+/**
+ * Draw one framed video frame: black base, optional blurred background
+ * fill (same frame, cover-scaled, heavy blur + darken), then the
+ * foreground with filter / flip / zoom / pan / crop applied.
+ * Single source of truth for the Step 4 preview canvas AND export,
+ * including the freeze-frame extension (paused video, same draw).
+ */
+function drawFramedFrame(ctx, video, W, H, framing, filterCss, flip) {
   ctx.save();
-  ctx.filter = filterCss;
+  ctx.filter = "none";
+  ctx.fillStyle = "#000";
+  ctx.fillRect(0, 0, W, H);
   if (flip) {
     ctx.translate(W, 0);
     ctx.scale(-1, 1);
   }
-  ctx.drawImage(video, 0, 0, W, H);
+  if (framing.bg) {
+    const blurPx = Math.max(12, Math.round(W * 0.055)); // ~40px at 720 wide
+    const base = filterCss && filterCss !== "none" ? `${filterCss} ` : "";
+    ctx.filter = `${base}blur(${blurPx}px) brightness(0.72) saturate(1.25)`;
+    const b = framing.bg;
+    ctx.drawImage(video, b.dx, b.dy, b.dw, b.dh);
+  }
+  ctx.filter = filterCss || "none";
+  const f = framing.fg;
+  ctx.drawImage(video, f.dx, f.dy, f.dw, f.dh);
   ctx.restore();
   ctx.filter = "none";
 }
 
 const pixelCanvas = document.createElement("canvas");
-function drawBlurRegion(ctx, video, W, H, rect, filterCss, flip = false) {
+/**
+ * Obscure the blur rectangle (output-frame coordinates) by sampling the
+ * already-drawn output canvas — so framing, flip, filter and the blurred
+ * background are all accounted for automatically.
+ */
+function drawBlurRegion(ctx, W, H, rect) {
   const x = rect.x * W;
   const y = rect.y * H;
   const w = Math.max(2, rect.w * W);
@@ -1997,10 +2156,8 @@ function drawBlurRegion(ctx, video, W, H, rect, filterCss, flip = false) {
   pixelCanvas.width = pw;
   pixelCanvas.height = ph;
   const pctx = pixelCanvas.getContext("2d");
-  pctx.filter = filterCss;
-  // Source region in the original (unflipped) frame.
-  const srcX = flip ? W - x - w : x;
-  pctx.drawImage(video, srcX, y, w, h, 0, 0, pw, ph);
+  pctx.filter = "none";
+  pctx.drawImage(ctx.canvas, x, y, w, h, 0, 0, pw, ph);
   ctx.save();
   ctx.beginPath();
   ctx.rect(x, y, w, h);
@@ -2009,15 +2166,10 @@ function drawBlurRegion(ctx, video, W, H, rect, filterCss, flip = false) {
   ctx.drawImage(pixelCanvas, 0, 0, pw, ph, x, y, w, h);
   ctx.imageSmoothingEnabled = true;
   try {
-    const pad = W * 0.04;
-    ctx.save();
     ctx.filter = `blur(${Math.max(8, Math.round(W * 0.02))}px)`;
-    if (flip) {
-      ctx.translate(W, 0);
-      ctx.scale(-1, 1);
-    }
-    ctx.drawImage(video, -pad, -pad, W + pad * 2, H + pad * 2);
-    ctx.restore();
+    // Oversize slightly so the blur does not fade at the rect edges.
+    const pad = Math.max(6, W * 0.02);
+    ctx.drawImage(pixelCanvas, 0, 0, pw, ph, x - pad, y - pad, w + pad * 2, h + pad * 2);
   } catch { /* pixelation already applied */ }
   ctx.restore();
   ctx.filter = "none";
@@ -2089,12 +2241,11 @@ async function exportVideo() {
   const subStyle = subtitleStyle();
   if (burn) await ensureFontLoaded(subStyle.family);
 
-  // Canvas size: cap long edge at 1280, even dimensions.
-  let W = state.videoWidth || 720;
-  let H = state.videoHeight || 1280;
-  const scale = Math.min(1, 1280 / Math.max(W, H));
-  W = Math.max(2, Math.round((W * scale) / 2) * 2);
-  H = Math.max(2, Math.round((H * scale) / 2) * 2);
+  // Canvas size from the framing aspect preset (original = source aspect,
+  // long edge capped at 1280; presets 720×1280 / 1280×720 / 1080×1080 /
+  // 1080×1350). Framing math is identical to the preview's.
+  const { w: W, h: H } = currentOutputSize();
+  const framing = currentFraming(W, H);
   const canvas = document.createElement("canvas");
   canvas.width = W;
   canvas.height = H;
@@ -2167,7 +2318,7 @@ async function exportVideo() {
     const stopped = new Promise((resolve) => { recorder.onstop = resolve; });
 
     // Draw the first frame before recording starts.
-    drawVideoFrame(ctx, video, W, H, filterCss, flip);
+    drawFramedFrame(ctx, video, W, H, framing, filterCss, flip);
 
     recorder.start(250);
     // Origin audit: narration starts at startAt and cue elapsed time is
@@ -2196,8 +2347,10 @@ async function exportVideo() {
         const elapsed = actx.currentTime - startAt;
         if (state.exportCancelled || elapsed >= renderDuration) { resolve(); return; }
         if (!video.paused && video.currentTime >= state.segmentStart + trimEnd) video.pause();
-        drawVideoFrame(ctx, video, W, H, filterCss, flip);
-        if (state.blurRect) drawBlurRegion(ctx, video, W, H, state.blurRect, filterCss, flip);
+        // Freeze-frame extension: video is paused past trimEnd, this same
+        // framed draw keeps rendering the last frame with full framing.
+        drawFramedFrame(ctx, video, W, H, framing, filterCss, flip);
+        if (state.blurRect) drawBlurRegion(ctx, W, H, state.blurRect);
         if (burn) {
           const cue = timeline.find((c) => elapsed >= c.start && elapsed < c.end);
           if (cue) drawBurnedSubtitle(ctx, W, H, cue.text, subStyle);
@@ -2229,8 +2382,8 @@ async function exportVideo() {
     state.resultExt = isMp4 ? "mp4" : "webm";
     $("resultVideo").src = state.resultUrl;
     $("resultInfo").textContent = isMp4
-      ? `MP4 ဖိုင် · ${formatBytes(blob.size)} · ကြာချိန် ${formatDuration(renderDuration)}`
-      : `ဒီ browser က MP4 ထုတ်လို့မရလို့ WebM ဖိုင် ဖြစ်သွားပါတယ် · ${formatBytes(blob.size)} · ကြာချိန် ${formatDuration(renderDuration)} — TikTok တင်ဖို့ MP4 လိုရင် Chrome အသစ်နဲ့ ထပ်ထုတ်ကြည့်ပါ`;
+      ? `MP4 ဖိုင် · ${W}×${H} · ${formatBytes(blob.size)} · ကြာချိန် ${formatDuration(renderDuration)}`
+      : `ဒီ browser က MP4 ထုတ်လို့မရလို့ WebM ဖိုင် ဖြစ်သွားပါတယ် · ${W}×${H} · ${formatBytes(blob.size)} · ကြာချိန် ${formatDuration(renderDuration)} — TikTok တင်ဖို့ MP4 လိုရင် Chrome အသစ်နဲ့ ထပ်ထုတ်ကြည့်ပါ`;
     $("downloadVideoBtn").textContent = isMp4
       ? "နောက်ဆုံး MP4 ဗီဒီယို ဒေါင်းလုဒ်လုပ်မယ်"
       : "နောက်ဆုံး WebM ဗီဒီယို ဒေါင်းလုဒ်လုပ်မယ်";
