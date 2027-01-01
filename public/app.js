@@ -48,6 +48,10 @@ const state = {
   subtitlePos: { x: 0.5, y: 0.9 }, // dragged subtitle centre, normalized
   thumbnailBlob: null,
   thumbnailUrl: null,
+  thumbnailSource: null, // "frame" (manual) | "ai"
+  aiThumbnailImage: null, // HTMLImageElement drawn by Gemini (no text in it)
+  aiThumbnailUrl: null,
+  aiThumbnailBusy: false,
   blurRect: null, // normalized {x, y, w, h} relative to video content box
   drawingBlur: false,
   resultBlob: null,
@@ -137,7 +141,14 @@ function clearPartWork() {
   if (state.thumbnailUrl) URL.revokeObjectURL(state.thumbnailUrl);
   state.thumbnailBlob = null;
   state.thumbnailUrl = null;
+  state.thumbnailSource = null;
+  if (state.aiThumbnailUrl) URL.revokeObjectURL(state.aiThumbnailUrl);
+  state.aiThumbnailImage = null;
+  state.aiThumbnailUrl = null;
   $("thumbnailWrap").hidden = true;
+  $("aiTitleWrap").hidden = true;
+  $("aiTitleChips").innerHTML = "";
+  $("aiThumbnailRegenBtn").hidden = true;
   state.resultBlob = null;
   state.resultUrl = null;
   $("narrationWrap").hidden = true;
@@ -261,10 +272,14 @@ function refreshButtons() {
   $("generateScriptBtn").disabled = !($("scriptConsent").checked && state.videoFile);
   $("toStep3Btn").disabled = !$("scriptText").value.trim();
   $("generateTtsBtn").disabled = !($("ttsConsent").checked && $("scriptText").value.trim());
+  $("aiThumbnailBtn").disabled =
+    state.aiThumbnailBusy || !($("aiThumbnailConsent").checked && state.videoFile);
+  $("aiThumbnailRegenBtn").disabled = state.aiThumbnailBusy;
   $("scriptCount").textContent = `စာလုံး ${$("scriptText").value.trim().length} လုံး`;
 }
 $("scriptConsent").addEventListener("change", refreshButtons);
 $("ttsConsent").addEventListener("change", refreshButtons);
+$("aiThumbnailConsent").addEventListener("change", refreshButtons);
 $("scriptText").addEventListener("input", () => {
   refreshButtons();
   updateSubtitlePreview();
@@ -1851,39 +1866,89 @@ async function exportVideo() {
 }
 
 
-// ---------- thumbnail ----------
-$("makeThumbnailBtn").addEventListener("click", async () => {
-  if (!state.videoFile) { showStatus("အရင်ဆုံး ဗီဒီယို ရွေးပေးပါ။", "error"); return; }
-  const video = $("editVideo");
-  if (!video.videoWidth) {
-    showStatus("ဗီဒီယို မဖတ်ရသေးပါဘူး။ ခဏစောင့်ပြီး ထပ်နှိပ်ကြည့်ပါ။", "error");
-    return;
-  }
+// ---------- thumbnail (manual frame + AI) ----------
+function drawThumbnailTitle(ctx, W, H, style, title) {
+  if (!title) return;
+  const fontSize = clamp(Math.round(Math.min(W, H) * 0.085 * style.sizeScale), 28, 110);
+  ctx.font = `800 ${fontSize}px "${style.family}", "Myanmar Text", sans-serif`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  const lines = wrapSubtitleLines(ctx, title, W * 0.9).slice(0, 3);
+  const lineHeight = fontSize * 1.4;
+  const pos = clampSubtitlePos(style);
+  const textX = clamp(pos.x * W, W * 0.1, W * 0.9);
+  let startY;
+  if (style.position === "top") startY = H * 0.06 + lineHeight / 2;
+  else if (style.position === "middle") startY = H / 2 - (lines.length - 1) * lineHeight / 2;
+  else if (style.position === "custom") {
+    startY = clamp(
+      pos.y * H - ((lines.length - 1) * lineHeight) / 2,
+      lineHeight / 2,
+      H - lineHeight / 2,
+    );
+  } else startY = H - H * 0.06 - (lines.length - 0.5) * lineHeight;
+  lines.forEach((line, i) => {
+    const y = startY + i * lineHeight;
+    if (style.outline) {
+      ctx.lineWidth = Math.max(4, fontSize * 0.16);
+      ctx.strokeStyle = "rgba(0,0,0,0.92)";
+      ctx.lineJoin = "round";
+      ctx.strokeText(line, textX, y);
+    }
+    ctx.fillStyle = style.color;
+    ctx.fillText(line, textX, y);
+  });
+}
+
+let thumbnailComposeToken = 0;
+/**
+ * Compose the thumbnail JPG. source "frame" = current video frame with
+ * flip/filter; source "ai" = Gemini-drawn background (no text in it).
+ * The Burmese title is always drawn here on the phone, so spelling is exact.
+ */
+async function composeThumbnail(source, { announce = true } = {}) {
   const [W, H] = $("thumbnailSizeSelect").value.split("x").map(Number);
   const style = subtitleStyle();
   await ensureFontLoaded(style.family);
+  const token = ++thumbnailComposeToken;
   const canvas = document.createElement("canvas");
   canvas.width = W;
   canvas.height = H;
   const ctx = canvas.getContext("2d");
-  // Crop-fill the current frame into the target size.
-  const srcRatio = video.videoWidth / video.videoHeight;
-  const dstRatio = W / H;
-  let sw = video.videoWidth, sh = video.videoHeight, sx = 0, sy = 0;
-  if (srcRatio > dstRatio) {
-    sw = Math.round(video.videoHeight * dstRatio);
-    sx = Math.round((video.videoWidth - sw) / 2);
+
+  let srcEl, srcW, srcH;
+  if (source === "ai") {
+    if (!state.aiThumbnailImage) return false;
+    srcEl = state.aiThumbnailImage;
+    srcW = srcEl.naturalWidth;
+    srcH = srcEl.naturalHeight;
   } else {
-    sh = Math.round(video.videoWidth / dstRatio);
-    sy = Math.round((video.videoHeight - sh) / 2);
+    const video = $("editVideo");
+    if (!video.videoWidth) return false;
+    srcEl = video;
+    srcW = video.videoWidth;
+    srcH = video.videoHeight;
+  }
+  // Crop-fill the source into the target size.
+  const srcRatio = srcW / srcH;
+  const dstRatio = W / H;
+  let sw = srcW, sh = srcH, sx = 0, sy = 0;
+  if (srcRatio > dstRatio) {
+    sw = Math.round(srcH * dstRatio);
+    sx = Math.round((srcW - sw) / 2);
+  } else {
+    sh = Math.round(srcW / dstRatio);
+    sy = Math.round((srcH - sh) / 2);
   }
   ctx.save();
-  ctx.filter = currentFilterCss();
-  if (state.flip) {
-    ctx.translate(W, 0);
-    ctx.scale(-1, 1);
+  if (source === "frame") {
+    ctx.filter = currentFilterCss();
+    if (state.flip) {
+      ctx.translate(W, 0);
+      ctx.scale(-1, 1);
+    }
   }
-  ctx.drawImage(video, sx, sy, sw, sh, 0, 0, W, H);
+  ctx.drawImage(srcEl, sx, sy, sw, sh, 0, 0, W, H);
   ctx.restore();
   ctx.filter = "none";
 
@@ -1895,52 +1960,191 @@ $("makeThumbnailBtn").addEventListener("click", async () => {
     ctx.fillRect(0, 0, W, H);
   }
 
-  const title = $("thumbnailTitle").value.trim();
-  if (title) {
-    const fontSize = clamp(Math.round(Math.min(W, H) * 0.085 * style.sizeScale), 28, 110);
-    ctx.font = `800 ${fontSize}px "${style.family}", "Myanmar Text", sans-serif`;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    const lines = wrapSubtitleLines(ctx, title, W * 0.9).slice(0, 3);
-    const lineHeight = fontSize * 1.4;
-    const pos = clampSubtitlePos(style);
-    const textX = clamp(pos.x * W, W * 0.1, W * 0.9);
-    let startY;
-    if (style.position === "top") startY = H * 0.06 + lineHeight / 2;
-    else if (style.position === "middle") startY = H / 2 - (lines.length - 1) * lineHeight / 2;
-    else if (style.position === "custom") {
-      startY = clamp(
-        pos.y * H - ((lines.length - 1) * lineHeight) / 2,
-        lineHeight / 2,
-        H - lineHeight / 2,
-      );
-    } else startY = H - H * 0.06 - (lines.length - 0.5) * lineHeight;
-    lines.forEach((line, i) => {
-      const y = startY + i * lineHeight;
-      ctx.lineWidth = Math.max(4, fontSize * 0.16);
-      ctx.strokeStyle = "rgba(0,0,0,0.92)";
-      ctx.lineJoin = "round";
-      ctx.strokeText(line, textX, y);
-      ctx.fillStyle = style.color;
-      ctx.fillText(line, textX, y);
-    });
-  }
+  drawThumbnailTitle(ctx, W, H, style, $("thumbnailTitle").value.trim());
 
   const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.9));
-  if (!blob) {
-    showStatus("Thumbnail ထုတ်လို့မရခဲ့ပါဘူး။ ထပ်စမ်းကြည့်ပါ။", "error");
-    return;
-  }
+  if (!blob || token !== thumbnailComposeToken) return false;
   if (state.thumbnailUrl) URL.revokeObjectURL(state.thumbnailUrl);
   state.thumbnailBlob = blob;
   state.thumbnailUrl = URL.createObjectURL(blob);
+  state.thumbnailSource = source;
   $("thumbnailPreview").src = state.thumbnailUrl;
   $("thumbnailInfo").textContent =
     `Thumbnail ${W}×${H} · ${formatBytes(blob.size)} · ${partLabel()}` +
-    (state.flip ? " · flip လုပ်ထားပါတယ်" : "");
+    (source === "ai"
+      ? " · AI ပုံ (ခေါင်းစဉ်ကို app က ထည့်ထားပါတယ်)"
+      : state.flip ? " · flip လုပ်ထားပါတယ်" : "");
   $("thumbnailWrap").hidden = false;
-  showStatus("Thumbnail ထုတ်ပြီးပါပြီ။ ကြည့်ပြီး ဒေါင်းလုဒ် လုပ်နိုင်ပါပြီ။", "ok");
+  if (announce) showStatus("Thumbnail ထုတ်ပြီးပါပြီ။ ကြည့်ပြီး ဒေါင်းလုဒ် လုပ်နိုင်ပါပြီ။", "ok");
+  return true;
+}
+
+$("makeThumbnailBtn").addEventListener("click", async () => {
+  if (!state.videoFile) { showStatus("အရင်ဆုံး ဗီဒီယို ရွေးပေးပါ။", "error"); return; }
+  if (!$("editVideo").videoWidth) {
+    showStatus("ဗီဒီယို မဖတ်ရသေးပါဘူး။ ခဏစောင့်ပြီး ထပ်နှိပ်ကြည့်ပါ။", "error");
+    return;
+  }
+  const ok = await composeThumbnail("frame");
+  if (!ok) showStatus("Thumbnail ထုတ်လို့မရခဲ့ပါဘူး။ ထပ်စမ်းကြည့်ပါ။", "error");
 });
+
+// Re-composite the AI thumbnail live when title/font/style changes.
+let aiRecomposeTimer = null;
+function scheduleAiRecompose() {
+  if (state.thumbnailSource !== "ai" || !state.aiThumbnailImage) return;
+  clearTimeout(aiRecomposeTimer);
+  aiRecomposeTimer = setTimeout(() => composeThumbnail("ai", { announce: false }), 250);
+}
+$("thumbnailTitle").addEventListener("input", scheduleAiRecompose);
+$("thumbnailSizeSelect").addEventListener("change", scheduleAiRecompose);
+$("thumbnailGradient").addEventListener("change", scheduleAiRecompose);
+$("fontFamilySelect").addEventListener("change", scheduleAiRecompose);
+$("fontSizeRange").addEventListener("input", scheduleAiRecompose);
+$("fontColorSelect").addEventListener("change", scheduleAiRecompose);
+$("subtitleOutline").addEventListener("change", scheduleAiRecompose);
+$("subtitlePositionSelect").addEventListener("change", scheduleAiRecompose);
+
+function renderAiTitleChips(titles) {
+  const wrap = $("aiTitleChips");
+  wrap.innerHTML = "";
+  titles.forEach((title, i) => {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "title-chip" + (i === 0 ? " selected" : "");
+    chip.textContent = title;
+    chip.setAttribute("aria-pressed", i === 0 ? "true" : "false");
+    chip.addEventListener("click", () => {
+      wrap.querySelectorAll(".title-chip").forEach((c) => {
+        c.classList.remove("selected");
+        c.setAttribute("aria-pressed", "false");
+      });
+      chip.classList.add("selected");
+      chip.setAttribute("aria-pressed", "true");
+      $("thumbnailTitle").value = title;
+      scheduleAiRecompose();
+    });
+    wrap.appendChild(chip);
+  });
+  $("aiTitleWrap").hidden = !titles.length;
+}
+
+/** Current frame as raw JPEG base64 (no flip/filter — AI redraws it). */
+async function captureFrameForAi() {
+  const video = $("editVideo");
+  if (!video.videoWidth) return null;
+  for (const [maxW, quality] of [[768, 0.8], [640, 0.7], [480, 0.6]]) {
+    const scale = Math.min(1, maxW / video.videoWidth);
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(2, Math.round(video.videoWidth * scale));
+    canvas.height = Math.max(2, Math.round(video.videoHeight * scale));
+    canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
+    if (!blob) continue;
+    const data = bytesToBase64(new Uint8Array(await blob.arrayBuffer()));
+    if (data.length <= 1_600_000) return { mimeType: "image/jpeg", data };
+  }
+  return null;
+}
+
+function base64ToBlob(data, mimeType) {
+  const binary = atob(data);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return new Blob([bytes], { type: mimeType || "image/png" });
+}
+
+async function generateAiThumbnail() {
+  if (state.aiThumbnailBusy) return;
+  if (!state.videoFile) { showStatus("အရင်ဆုံး ဗီဒီယို ရွေးပေးပါ။", "error"); return; }
+  if (!$("aiThumbnailConsent").checked) {
+    showStatus("AI ဆီ မပို့ခင် ခွင့်ပြုချက်ကို အရင် အမှန်ခြစ်ပေးပါ။", "error");
+    return;
+  }
+  const script = ($("scriptText").value.trim() || $("ownScript").value.trim()).slice(0, 4000);
+  if (!script) {
+    showStatus("ခေါင်းစဉ် ထုတ်ဖို့ စာသား အရင် ရှိရပါမယ်။ အဆင့် ၂ မှာ စာသား ထုတ်ပေးပါ။", "error");
+    return;
+  }
+  state.aiThumbnailBusy = true;
+  const btn = $("aiThumbnailBtn");
+  const originalText = btn.textContent;
+  btn.textContent = "🤖 AI က ခေါင်းစဉ်နဲ့ ပုံ ထုတ်နေပါတယ်… ခဏစောင့်ပါ";
+  refreshButtons();
+  showStatus("AI က ခေါင်းစဉ် ၅ ခုနဲ့ နောက်ခံပုံ ထုတ်နေပါတယ်။ တစ်မိနစ်လောက် ကြာနိုင်ပါတယ် — screen ဖွင့်ထားပေးပါ။", "info", true);
+  try {
+    const frame = await captureFrameForAi();
+    const aspect = $("thumbnailSizeSelect").value === "1080x1920" ? "9:16" : "16:9";
+    const res = await fetch("/api/thumbnail", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        consent: true,
+        script,
+        frame,
+        aspect,
+        style: $("aiThumbnailStyle").value,
+      }),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.ok) {
+      throw new Error(data?.error || "AI Thumbnail ထုတ်လို့မရခဲ့ပါဘူး။ ထပ်စမ်းကြည့်ပါ။");
+    }
+    const titles = Array.isArray(data.titles) ? data.titles.filter(Boolean) : [];
+    if (titles.length) {
+      renderAiTitleChips(titles);
+      $("thumbnailTitle").value = titles[0];
+    }
+    $("aiThumbnailRegenBtn").hidden = false;
+    if (data.image?.data) {
+      const blob = base64ToBlob(data.image.data, data.image.mimeType);
+      const url = URL.createObjectURL(blob);
+      const img = new Image();
+      await new Promise((resolve, reject) => {
+        img.onload = resolve;
+        img.onerror = () => reject(new Error("ai-image-load"));
+        img.src = url;
+      });
+      if (state.aiThumbnailUrl) URL.revokeObjectURL(state.aiThumbnailUrl);
+      state.aiThumbnailImage = img;
+      state.aiThumbnailUrl = url;
+      const ok = await composeThumbnail("ai", { announce: false });
+      if (ok) {
+        showStatus(
+          "AI Thumbnail ရပါပြီ။ ခေါင်းစဉ် chip တွေ နှိပ်ပြီး ပြောင်းနိုင်ပါတယ်၊ " +
+          "ခေါင်းစဉ်ကို ကိုယ်တိုင်လည်း ပြင်နိုင်ပါတယ်။ Font/အရွယ် ပြောင်းရင် ပုံက အလိုအလျောက် ပြန်ညှိပေးပါမယ်။",
+          "ok",
+        );
+        $("thumbnailWrap").scrollIntoView({ behavior: "smooth", block: "nearest" });
+      } else {
+        showStatus("AI ပုံ ရပေမယ့် Thumbnail ပေါင်းစပ်လို့မရခဲ့ပါဘူး။ ထပ်စမ်းကြည့်ပါ။", "error");
+      }
+    } else {
+      // Titles arrived but the image did not (quota etc.) — stay honest and
+      // point at the manual frame thumbnail, which still works.
+      showStatus(
+        (data.imageError || "AI ပုံ ထုတ်လို့မရခဲ့ပါဘူး။") +
+        " ခေါင်းစဉ်တစ်ခု ရွေးပြီး “လက်ရှိပုံကို သုံးပြီး Thumbnail ထုတ်မယ်” ကို နှိပ်နိုင်ပါတယ်။",
+        "error",
+      );
+      $("aiTitleWrap").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  } catch (err) {
+    showStatus(
+      err?.message && /[က-႟]/.test(err.message)
+        ? err.message
+        : "AI Thumbnail ထုတ်လို့မရခဲ့ပါဘူး။ အင်တာနက် စစ်ပြီး ထပ်စမ်းကြည့်ပါ။",
+      "error",
+    );
+  } finally {
+    state.aiThumbnailBusy = false;
+    btn.textContent = originalText;
+    refreshButtons();
+  }
+}
+$("aiThumbnailBtn").addEventListener("click", generateAiThumbnail);
+$("aiThumbnailRegenBtn").addEventListener("click", generateAiThumbnail);
+
 $("downloadThumbnailBtn").addEventListener("click", () => {
   if (!state.thumbnailBlob) {
     showStatus("ဒေါင်းလုဒ်လုပ်ဖို့ Thumbnail မရှိသေးပါဘူး။ အရင် ထုတ်ပေးပါ။", "error");
@@ -1955,12 +2159,15 @@ $("restartBtn").addEventListener("click", () => {
   if (state.videoUrl) URL.revokeObjectURL(state.videoUrl);
   if (state.narrationUrl) URL.revokeObjectURL(state.narrationUrl);
   if (state.resultUrl) URL.revokeObjectURL(state.resultUrl);
+  if (state.thumbnailUrl) URL.revokeObjectURL(state.thumbnailUrl);
+  if (state.aiThumbnailUrl) URL.revokeObjectURL(state.aiThumbnailUrl);
   Object.assign(state, {
     videoFile: null, videoUrl: null, videoDuration: 0,
     segmentIndex: 0, segmentStart: 0, segmentEnd: 0,
     narrationBlob: null, narrationUrl: null, narrationDuration: 0,
     narrationBakedSpeed: 1, narrationSpeedApplied: false, flip: false,
-    thumbnailBlob: null, thumbnailUrl: null,
+    thumbnailBlob: null, thumbnailUrl: null, thumbnailSource: null,
+    aiThumbnailImage: null, aiThumbnailUrl: null,
     blurRect: null, resultBlob: null, resultUrl: null,
   });
   $("videoPreview").removeAttribute("src");
@@ -1969,9 +2176,13 @@ $("restartBtn").addEventListener("click", () => {
   $("scriptText").value = "";
   $("scriptConsent").checked = false;
   $("ttsConsent").checked = false;
+  $("aiThumbnailConsent").checked = false;
   $("narrationWrap").hidden = true;
   $("resultWrap").hidden = true;
   $("thumbnailWrap").hidden = true;
+  $("aiTitleWrap").hidden = true;
+  $("aiTitleChips").innerHTML = "";
+  $("aiThumbnailRegenBtn").hidden = true;
   $("flipToggle").checked = false;
   applyFlipPreview();
   $("speedRange").value = "1";

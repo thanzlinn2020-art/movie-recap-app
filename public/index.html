@@ -15,8 +15,18 @@
 </head>
 <body>
 <header class="app-header">
-  <h1>Movie Recap Studio</h1>
-  <p class="subtitle">မြန်မာ ဇာတ်လမ်းပြော ဗီဒီယို ဖန်တီးရာ</p>
+  <div class="brand-mark" aria-hidden="true">
+    <svg viewBox="0 0 64 64" role="img" focusable="false">
+      <rect x="6" y="14" width="52" height="38" rx="7" fill="none" stroke="currentColor" stroke-width="3.5"/>
+      <path d="M6 25h52M16 14v11M28 14v11M40 14v11M52 14v11M6 41h52M16 41v11M28 41v11M40 41v11M52 41v11" stroke="currentColor" stroke-width="3" fill="none"/>
+      <path d="M27 28.5v9l8-4.5z" fill="currentColor"/>
+    </svg>
+  </div>
+  <div class="brand-text">
+    <h1>Movie Recap Studio</h1>
+    <p class="subtitle">မြန်မာ ဇာတ်လမ်းပြော ဗီဒီယို ဖန်တီးရာ</p>
+    <p class="brand-tag">LYNN AI STORIES</p>
+  </div>
 </header>
 
 <nav class="steps" aria-label="လုပ်ငန်းစဉ် အဆင့်များ">
@@ -336,8 +346,35 @@
     </div>
 
     <h3>Thumbnail ထုတ်မယ်</h3>
-    <p class="info">အပေါ်က ဗီဒီယိုကို လိုချင်တဲ့ နေရာအထိ ရွှေ့ထားပြီး ခလုတ်နှိပ်ရင် အဲဒီပုံနဲ့ Thumbnail ထုတ်ပေးပါမယ်။ Flip နဲ့ colour filter လည်း ပါပါမယ်။</p>
-    <label class="field-label" for="thumbnailTitle">Thumbnail ခေါင်းစဉ် စာသား</label>
+
+    <div class="ai-thumb-box">
+      <p class="ai-thumb-heading">🤖 AI နဲ့ Thumbnail ထုတ်မယ်</p>
+      <p class="info">AI က ဇာတ်လမ်းနဲ့ ကိုက်တဲ့ ခေါင်းစဉ် ၅ ခုနဲ့ ဆွဲဆောင်မှုရှိတဲ့ နောက်ခံပုံကို ထုတ်ပေးပါမယ်။ AI က ပုံပဲ ဆွဲပေးပြီး ခေါင်းစဉ်စာသားကို app က ရွေးထားတဲ့ font နဲ့ ထည့်ပေးတာမို့ <strong>စာလုံးပေါင်း မမှားပါဘူး</strong>။</p>
+      <label class="field-label" for="aiThumbnailStyle">Thumbnail ပုံစံ (ခံစားချက်)</label>
+      <select id="aiThumbnailStyle">
+        <option value="excite" selected>စိတ်လှုပ်ရှားစရာ</option>
+        <option value="horror">ကြောက်စရာ</option>
+        <option value="romance">အချစ်</option>
+        <option value="comedy">ဟာသ</option>
+        <option value="mystery">လျှို့ဝှက်ဆန်းကြယ်</option>
+      </select>
+      <div class="notice">
+        <p>လက်ရှိပုံ တစ်ပုံနဲ့ စာသား အပိုင်းအစကို Gemini AI ဆီ ပို့ပြီး ခေါင်းစဉ်နဲ့ ပုံ ထုတ်ခိုင်းမှာပါ။ AI က ပုံကို ပြန်ဆွဲပေးတာမို့ မူရင်းပုံနဲ့ အတိအကျ မတူနိုင်ပါဘူး။ ပုံထုတ်တာက Gemini quota ကုန်နိုင်ပြီး free tier မှာ အကန့်အသတ် ရှိတတ်ပါတယ် (billing ဖွင့်ထားရင် ကုန်ကျစရိတ် ရှိနိုင်ပါတယ်)။</p>
+        <label class="check-row">
+          <input type="checkbox" id="aiThumbnailConsent">
+          <span>နားလည်ပါတယ်၊ ပုံနဲ့ စာသားအပိုင်းကို Gemini AI ဆီ ပို့ခွင့်ပြုပါတယ်</span>
+        </label>
+      </div>
+      <button type="button" id="aiThumbnailBtn" class="btn btn-primary btn-block" disabled>🤖 AI နဲ့ Thumbnail ထုတ်မယ်</button>
+      <button type="button" id="aiThumbnailRegenBtn" class="btn btn-ghost btn-block" hidden>🔄 AI ပုံနဲ့ ခေါင်းစဉ် အသစ် ထပ်ထုတ်မယ်</button>
+      <div id="aiTitleWrap" hidden>
+        <p class="field-label">AI ခေါင်းစဉ်များ — ကြိုက်တာ နှိပ်ရွေးပါ</p>
+        <div id="aiTitleChips" class="title-chips" role="group" aria-label="AI ခေါင်းစဉ် ရွေးရန်"></div>
+      </div>
+    </div>
+
+    <p class="info">ဒါမှမဟုတ် အပေါ်က ဗီဒီယိုကို လိုချင်တဲ့ နေရာအထိ ရွှေ့ထားပြီး အောက်က ခလုတ်နှိပ်ရင် အဲဒီပုံနဲ့ Thumbnail ထုတ်ပေးပါမယ်။ Flip နဲ့ colour filter လည်း ပါပါမယ်။</p>
+    <label class="field-label" for="thumbnailTitle">Thumbnail ခေါင်းစဉ် စာသား (စိတ်ကြိုက် ပြင်နိုင်ပါတယ်)</label>
     <input id="thumbnailTitle" type="text" maxlength="120" placeholder="ဥပမာ — ဇာတ်လမ်း အပိုင်း ၁">
     <label class="field-label" for="thumbnailSizeSelect">Thumbnail အရွယ်</label>
     <select id="thumbnailSizeSelect">
