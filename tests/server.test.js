@@ -68,7 +68,8 @@ test("callGemini falls back to next model on 503", async () => {
 });
 
 import thumbnailHandler, {
-  parseThumbnailTitles, extractInlineImage,
+  parseThumbnailTitles, parseThumbnailReply, fallbackTitlesFromScript,
+  buildPollinationsPrompt, extractInlineImage,
 } from "../api/thumbnail.js";
 
 test("parseThumbnailTitles parses JSON array, cleans and caps titles", () => {
@@ -136,11 +137,12 @@ test("thumbnail handler validates consent, style, aspect and frame", async () =>
   assert.equal(res.statusCode, 405);
 });
 
-test("thumbnail handler returns titles + imageError when image quota fails", async () => {
+test("thumbnail handler returns titles + imageError when Gemini quota and Pollinations both fail", async () => {
   const oldFetch = globalThis.fetch;
   const oldKey = process.env.GEMINI_API_KEY;
   process.env.GEMINI_API_KEY = "test-key-not-real";
   globalThis.fetch = async (url) => {
+    if (String(url).includes("pollinations")) return { ok: false, status: 500, headers: { get: () => "text/plain" } };
     if (String(url).includes(":generateContent")) return { ok: false, status: 429 };
     return {
       ok: true, status: 200,
@@ -311,5 +313,113 @@ test("transcribe handler converts AssemblyAI millisecond word times", async () =
     if (oldGroq !== undefined) process.env.GROQ_API_KEY = oldGroq;
     if (oldAssembly === undefined) delete process.env.ASSEMBLYAI_API_KEY;
     else process.env.ASSEMBLYAI_API_KEY = oldAssembly;
+  }
+});
+
+test("parseThumbnailReply parses titles + imagePrompt object, falls back to array", () => {
+  const obj = parseThumbnailReply(
+    '```json\n{"titles":["ခေါင်းစဉ် ၁","ခေါင်းစဉ် ၂"],"imagePrompt":"A scared girl in a dark house"}\n```',
+  );
+  assert.deepEqual(obj.titles, ["ခေါင်းစဉ် ၁", "ခေါင်းစဉ် ၂"]);
+  assert.equal(obj.imagePrompt, "A scared girl in a dark house");
+  const arr = parseThumbnailReply('["ခေါင်းစဉ်"]');
+  assert.deepEqual(arr.titles, ["ခေါင်းစဉ်"]);
+  assert.equal(arr.imagePrompt, "");
+  assert.deepEqual(parseThumbnailReply(""), { titles: [], imagePrompt: "" });
+});
+
+test("fallbackTitlesFromScript uses script sentences capped at 55 chars", () => {
+  const titles = fallbackTitlesFromScript(
+    "မိန်းကလေးတစ်ယောက် ထူးဆန်းတဲ့အိမ်ကြီးထဲ ဝင်သွားတယ်။ အိမ်ထဲမှာ တစ်ယောက်ယောက်က စောင့်ကြည့်နေတယ်။ တို။",
+  );
+  assert.equal(titles.length, 2);
+  assert.match(titles[0], /အိမ်ကြီး/);
+  assert.deepEqual(fallbackTitlesFromScript(""), ["စိတ်ဝင်စားစရာ ဇာတ်လမ်း"]);
+  assert.match(buildPollinationsPrompt("", "horror"), /horror/);
+  assert.match(buildPollinationsPrompt("A hero", "excite"), /A hero.*no text/);
+});
+
+function pollinationsOk(capture) {
+  return async (url) => {
+    capture.url = String(url);
+    return {
+      ok: true, status: 200,
+      headers: { get: () => "image/jpeg" },
+      arrayBuffer: async () => new TextEncoder().encode("jpeg-bytes").buffer,
+    };
+  };
+}
+
+test("thumbnail handler falls back to Pollinations when Gemini image quota fails", async () => {
+  const oldFetch = globalThis.fetch;
+  const oldKey = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = "test-key";
+  const capture = {};
+  const pollinations = pollinationsOk(capture);
+  globalThis.fetch = async (url, opts) => {
+    if (String(url).includes("pollinations")) return pollinations(url, opts);
+    if (String(url).includes(":generateContent")) return { ok: false, status: 429 };
+    return {
+      ok: true, status: 200,
+      json: async () => ({ steps: [{ content: [
+        { type: "text", text: '{"titles":["ခေါင်းစဉ် ၁"],"imagePrompt":"A scared girl in a dark house"}' },
+      ] }] }),
+    };
+  };
+  try {
+    const res = mockRes();
+    await thumbnailHandler(
+      { method: "POST", body: { consent: true, script: "လျှို့ဝှက်ဇာတ်လမ်း စာသား", aspect: "3:4", style: "mystery" } },
+      res,
+    );
+    assert.equal(res.statusCode, 200);
+    const data = JSON.parse(res.body);
+    assert.equal(data.imageProvider, "pollinations");
+    assert.equal(data.image.mimeType, "image/jpeg");
+    assert.ok(data.image.data.length > 0);
+    assert.equal(data.imageError, null);
+    assert.match(capture.url, /image\.pollinations\.ai\/prompt\//);
+    assert.match(capture.url, /width=1080&height=1440&seed=\d+&nologo=true/);
+    const prompt = decodeURIComponent(capture.url.split("/prompt/")[1].split("?")[0]);
+    assert.match(prompt, /A scared girl in a dark house/);
+    assert.match(prompt, /absolutely no text/);
+    assert.doesNotMatch(prompt, /[က-႟]/); // script/frame never sent to Pollinations
+  } finally {
+    globalThis.fetch = oldFetch;
+    if (oldKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = oldKey;
+  }
+});
+
+test("thumbnail handler returns image + fallback titles when titles call fails", async () => {
+  const oldFetch = globalThis.fetch;
+  const oldKey = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = "test-key";
+  const capture = {};
+  const pollinations = pollinationsOk(capture);
+  globalThis.fetch = async (url, opts) => {
+    if (String(url).includes("pollinations")) return pollinations(url, opts);
+    return { ok: false, status: 429 }; // titles + Gemini image both quota-blocked
+  };
+  try {
+    const res = mockRes();
+    await thumbnailHandler(
+      { method: "POST", body: {
+        consent: true, aspect: "9:16", style: "excite",
+        script: "မိန်းကလေးတစ်ယောက် ထူးဆန်းတဲ့အိမ်ကြီးထဲ ဝင်သွားတယ်။ အိမ်ထဲမှာ တစ်ယောက်ယောက်က စောင့်ကြည့်နေတယ်။",
+      } },
+      res,
+    );
+    assert.equal(res.statusCode, 200);
+    const data = JSON.parse(res.body);
+    assert.equal(data.imageProvider, "pollinations");
+    assert.equal(data.titles.length, 2);
+    assert.match(data.titles[0], /အိမ်ကြီး/);
+    assert.match(data.titlesNote, /ခေါင်းစဉ်/);
+    assert.match(capture.url, /width=720&height=1280/);
+  } finally {
+    globalThis.fetch = oldFetch;
+    if (oldKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = oldKey;
   }
 });

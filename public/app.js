@@ -2661,8 +2661,13 @@ async function generateAiThumbnail() {
       state.aiThumbnailUrl = url;
       const ok = await composeThumbnail("ai", { announce: false });
       if (ok) {
+        const providerNote = data.imageProvider === "pollinations"
+          ? "AI ပုံ ရပါပြီ (အခမဲ့ ပုံထုတ်ဝန်ဆောင်မှု)။ "
+          : "AI ပုံ ရပါပြီ။ ";
         showStatus(
-          "AI Thumbnail ရပါပြီ။ ခေါင်းစဉ် chip တွေ နှိပ်ပြီး ပြောင်းနိုင်ပါတယ်၊ " +
+          providerNote +
+          (data.titlesNote ? data.titlesNote + " " : "") +
+          "ခေါင်းစဉ် chip တွေ နှိပ်ပြီး ပြောင်းနိုင်ပါတယ်၊ " +
           "ခေါင်းစဉ်ကို ကိုယ်တိုင်လည်း ပြင်နိုင်ပါတယ်။ Font/အရွယ် ပြောင်းရင် ပုံက အလိုအလျောက် ပြန်ညှိပေးပါမယ်။",
           "ok",
         );
