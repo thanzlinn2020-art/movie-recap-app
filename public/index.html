@@ -202,7 +202,14 @@
       <div id="blurOverlay" class="blur-overlay" aria-label="ဝေဝါးကွက် ဆွဲရန် နေရာ">
         <div id="blurRect" class="blur-rect" hidden></div>
       </div>
-      <div id="subtitlePreview" class="subtitle-preview" aria-hidden="true"></div>
+      <div id="subtitleGuideX" class="subtitle-guide guide-x" hidden></div>
+      <div id="subtitleGuideY" class="subtitle-guide guide-y" hidden></div>
+      <div id="subtitlePreview" class="subtitle-preview" role="button" tabindex="0"
+           aria-label="စာတန်းထိုး နေရာ — လက်ချောင်းနဲ့ ဖိဆွဲပြီး ရွှေ့နိုင်ပါတယ်">
+        <span id="subtitleHandle" class="subtitle-handle">✥ ရွှေ့မယ်</span>
+        <span id="subtitleText" class="subtitle-text"></span>
+      </div>
+      <div id="subtitlePosReadout" class="subtitle-pos-readout" hidden></div>
     </div>
     <div class="row-between">
       <button type="button" id="playTrimBtn" class="btn btn-small">▶ ဖြတ်ထားတဲ့ အပိုင်း ကြည့်မယ်</button>
@@ -253,10 +260,18 @@
     <h3>စာတန်းထိုး ပုံစံ</h3>
     <label class="field-label" for="fontFamilySelect">Font ပုံစံ</label>
     <select id="fontFamilySelect">
-      <option value="Noto Sans Myanmar">Noto Sans Myanmar — သန့်ရှင်း ခေတ်မီ</option>
-      <option value="Noto Serif Myanmar">Noto Serif Myanmar — ရိုးရာ ဆန်သော</option>
-      <option value="Padauk">Padauk — ဖတ်ရလွယ်သော</option>
+      <optgroup label="အဆင်သင့် font များ">
+        <option value="Noto Sans Myanmar">Noto Sans Myanmar — သန့်ရှင်း ခေတ်မီ</option>
+        <option value="Noto Serif Myanmar">Noto Serif Myanmar — ရိုးရာ ဆန်သော</option>
+        <option value="Padauk">Padauk — ဖတ်ရလွယ်သော</option>
+      </optgroup>
+      <optgroup id="customFontGroup" label="ကိုယ်ပိုင် font များ" hidden></optgroup>
     </select>
+    <label class="file-btn file-btn-secondary" for="fontInput">ကိုယ်ပိုင် font ထည့်မယ် (.ttf / .otf / .woff / .woff2)</label>
+    <input id="fontInput" type="file" accept=".ttf,.otf,.woff,.woff2,font/ttf,font/otf,font/woff,font/woff2" multiple hidden>
+    <p class="info">ကိုယ်ပိုင် font ကို ဖုန်းထဲကနေ ထည့်နိုင်ပါတယ် (တစ်ဖိုင် အများဆုံး 10 MB)။ Font က ဒီဖုန်း browser ထဲမှာပဲ သိမ်းထားပြီး ဆာဗာဆီ လုံးဝ မတင်ပါဘူး။ နောက်တစ်ခါ ပြန်ဖွင့်ရင်လည်း ဆက်သုံးလို့ ရပါမယ်။</p>
+    <ul id="customFontList" class="custom-font-list"></ul>
+    <p id="customFontNote" class="info" aria-live="polite"></p>
     <label class="field-label" for="fontSizeRange">စာလုံး အရွယ် <span id="fontSizeVal" class="info"></span></label>
     <input id="fontSizeRange" type="range" min="70" max="160" step="5" value="100">
     <label class="field-label" for="fontColorSelect">စာလုံး အရောင်</label>
@@ -275,8 +290,18 @@
       <option value="top">အပေါ်</option>
       <option value="custom">ကိုယ်တိုင် ရွှေ့ထားတဲ့ နေရာ</option>
     </select>
-    <p class="info">စာတန်းထိုးကို ဗီဒီယိုပေါ်မှာ <strong>လက်ချောင်းနဲ့ ဖိဆွဲပြီး</strong> ကြိုက်တဲ့ နေရာကို ရွှေ့နိုင်ပါတယ်။ ထုတ်တဲ့ ဗီဒီယိုမှာလည်း အဲဒီနေရာမှာပဲ ပေါ်ပါမယ်။</p>
-    <button type="button" id="subtitleCenterBtn" class="btn btn-small btn-ghost">စာတန်းထိုးကို အလယ်ဗဟို ပြန်ထားမယ်</button>
+    <p class="info">စာတန်းထိုးပေါ်က <strong>“✥ ရွှေ့မယ်”</strong> အကွက်လေးကို ဖိဆွဲပြီး ကြိုက်တဲ့ နေရာကို ရွှေ့နိုင်ပါတယ်။ ဆွဲရတာ အဆင်မပြေရင် အောက်က slider တွေနဲ့ တိတိကျကျ ချိန်နိုင်ပါတယ်။ ထုတ်တဲ့ ဗီဒီယိုမှာလည်း အဲဒီနေရာမှာပဲ ပေါ်ပါမယ်။</p>
+    <label class="field-label" for="subtitleXRange">ဘယ်–ညာ နေရာ <span id="subtitleXVal" class="info"></span></label>
+    <input id="subtitleXRange" type="range" min="8" max="92" step="1" value="50">
+    <label class="field-label" for="subtitleYRange">အပေါ်–အောက် နေရာ <span id="subtitleYVal" class="info"></span></label>
+    <input id="subtitleYRange" type="range" min="5" max="95" step="1" value="90">
+    <div class="nudge-row" role="group" aria-label="စာတန်းထိုး နေရာ အနည်းငယ် ရွှေ့ရန်">
+      <button type="button" class="btn btn-small btn-ghost nudge-btn" data-nudge="0,-0.02" aria-label="အပေါ်သို့ ရွှေ့မယ်">↑</button>
+      <button type="button" class="btn btn-small btn-ghost nudge-btn" data-nudge="-0.02,0" aria-label="ဘယ်သို့ ရွှေ့မယ်">←</button>
+      <button type="button" class="btn btn-small btn-ghost nudge-btn" data-nudge="0.02,0" aria-label="ညာသို့ ရွှေ့မယ်">→</button>
+      <button type="button" class="btn btn-small btn-ghost nudge-btn" data-nudge="0,0.02" aria-label="အောက်သို့ ရွှေ့မယ်">↓</button>
+      <button type="button" id="subtitleCenterBtn" class="btn btn-small btn-ghost">အလယ်ဗဟို ပြန်ထားမယ်</button>
+    </div>
     <label class="check-row">
       <input type="checkbox" id="subtitleOutline" checked>
       <span>စာလုံး အနားသတ် (outline) ထည့်မယ်</span>

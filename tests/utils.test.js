@@ -258,3 +258,34 @@ test("framesForChunk distributes frames by timestamp", () => {
   );
   assert.deepEqual(framesForChunk(frames, { start: 110, end: 120 }).map((f) => f.at), [119]);
 });
+
+import {
+  snapSubtitlePos, fontFamilyFromFileName, isSupportedFontFile,
+} from "../public/utils.js";
+
+test("snapSubtitlePos snaps to centre lines within threshold", () => {
+  assert.deepEqual(snapSubtitlePos({ x: 0.51, y: 0.9 }),
+    { x: 0.5, y: 0.9, snappedX: true, snappedY: false });
+  assert.deepEqual(snapSubtitlePos({ x: 0.2, y: 0.49 }),
+    { x: 0.2, y: 0.5, snappedX: false, snappedY: true });
+  assert.equal(snapSubtitlePos({ x: 0.2, y: 0.2 }).snappedX, false);
+});
+
+test("fontFamilyFromFileName sanitizes label and family", () => {
+  const a = fontFamilyFromFileName("Myanmar_Yinmar-Regular.ttf", "abc123");
+  assert.equal(a.label, "Myanmar Yinmar Regular");
+  assert.equal(a.family, "CustomFont-myanmar-yinmar-regular-abc123");
+  const b = fontFamilyFromFileName("မြန်မာဖောင့်.woff2", "x9");
+  assert.equal(b.family, "CustomFont-font-x9");
+  assert.ok(b.label.length > 0);
+  assert.equal(fontFamilyFromFileName('a"b\\c.otf', "s").label, "c");
+});
+
+test("isSupportedFontFile accepts font extensions only", () => {
+  for (const ok of ["a.ttf", "a.OTF", "a.woff", "a.woff2"]) {
+    assert.equal(isSupportedFontFile(ok), true, ok);
+  }
+  for (const bad of ["a.zip", "a.mp4", "font", "a.ttf.exe"]) {
+    assert.equal(isSupportedFontFile(bad), false, bad);
+  }
+});

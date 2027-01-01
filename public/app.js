@@ -4,7 +4,7 @@ import {
   splitTextChunks, concatAudioBlobs, FILTERS,
   effectiveDuration, appliedPlaybackRate, autoFitSpeed, clampSubtitlePos,
   segmentCount, audioChunkRanges, splitSamples, frameCountForSegment,
-  framesForChunk,
+  framesForChunk, snapSubtitlePos, fontFamilyFromFileName, isSupportedFontFile,
 } from "./utils.js";
 
 const $ = (id) => document.getElementById(id);
@@ -228,7 +228,14 @@ function goToStep(step) {
     btn.disabled = !canGoTo(n) && n !== step;
   });
   if (step === 3) refreshSpeedInfo();
-  if (step === 4) setupEditStep();
+  if (step === 4) {
+    setupEditStep();
+    // Panel was hidden a moment ago; reposition once layout is real.
+    requestAnimationFrame(() => {
+      updateSubtitlePreview();
+      renderBlurRect();
+    });
+  }
   clearStatus();
   window.scrollTo({ top: 0, behavior: "smooth" });
   refreshButtons();
@@ -1085,6 +1092,169 @@ async function ensureFontLoaded(family) {
     await document.fonts.ready;
   } catch { /* fall back to system Myanmar font */ }
 }
+
+// ---------- custom fonts (stay on the phone, IndexedDB) ----------
+const MAX_FONT_BYTES = 10 * 1024 * 1024;
+const customFonts = new Map(); // family -> { family, label, persisted }
+let fontDbPromise = null;
+function openFontDb() {
+  if (!("indexedDB" in window)) return Promise.reject(new Error("no-idb"));
+  if (!fontDbPromise) {
+    fontDbPromise = new Promise((resolve, reject) => {
+      const req = indexedDB.open("movie-recap-studio", 1);
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains("fonts")) {
+          req.result.createObjectStore("fonts", { keyPath: "family" });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error("idb-open"));
+    });
+  }
+  return fontDbPromise;
+}
+async function fontDbOp(mode, run) {
+  const db = await openFontDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("fonts", mode);
+    const req = run(tx.objectStore("fonts"));
+    tx.oncomplete = () => resolve(req?.result);
+    tx.onerror = () => reject(tx.error || new Error("idb-tx"));
+    tx.onabort = () => reject(tx.error || new Error("idb-abort"));
+  });
+}
+function renderCustomFontUi() {
+  const group = $("customFontGroup");
+  const list = $("customFontList");
+  group.innerHTML = "";
+  list.innerHTML = "";
+  const fonts = [...customFonts.values()];
+  group.hidden = !fonts.length;
+  for (const font of fonts) {
+    const option = document.createElement("option");
+    option.value = font.family;
+    option.textContent = `${font.label} — ကိုယ်ပိုင်`;
+    group.appendChild(option);
+
+    const li = document.createElement("li");
+    const labelWrap = document.createElement("span");
+    labelWrap.className = "font-label";
+    labelWrap.textContent = font.label;
+    const sample = document.createElement("span");
+    sample.className = "font-sample";
+    sample.textContent = "မြန်မာ စာတန်းထိုး နမူနာ";
+    sample.style.fontFamily = `"${font.family}", "Myanmar Text", sans-serif`;
+    labelWrap.appendChild(sample);
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "btn btn-small btn-ghost";
+    del.textContent = "ဖျက်မယ်";
+    del.setAttribute("aria-label", `${font.label} font ကို ဖျက်မယ်`);
+    del.addEventListener("click", () => removeCustomFont(font.family));
+    li.append(labelWrap, del);
+    list.appendChild(li);
+  }
+}
+async function registerCustomFont({ family, label, blob, persisted }) {
+  const buffer = await blob.arrayBuffer();
+  const face = new FontFace(family, buffer);
+  await face.load();
+  document.fonts.add(face);
+  customFonts.set(family, { family, label, persisted });
+  renderCustomFontUi();
+}
+async function removeCustomFont(family) {
+  const font = customFonts.get(family);
+  if (!font) return;
+  customFonts.delete(family);
+  try { await fontDbOp("readwrite", (store) => store.delete(family)); } catch { /* session-only */ }
+  const wasSelected = $("fontFamilySelect").value === family;
+  renderCustomFontUi();
+  if (wasSelected) {
+    $("fontFamilySelect").value = "Noto Sans Myanmar";
+    updateSubtitlePreview();
+  }
+  showStatus(`“${font.label}” font ကို ဖျက်ပြီးပါပြီ။`, "ok");
+}
+async function loadStoredFonts() {
+  let records = [];
+  try {
+    records = await fontDbOp("readonly", (store) => store.getAll()) || [];
+  } catch {
+    $("customFontNote").textContent =
+      "ဒီ browser မှာ font ကို အမြဲသိမ်းထားလို့ မရပါဘူး။ ထည့်ထားတဲ့ font က ဒီတစ်ခါ ဖွင့်ထားချိန်ပဲ သုံးလို့ ရပါမယ်။";
+    return;
+  }
+  for (const record of records) {
+    try {
+      await registerCustomFont({ ...record, persisted: true });
+    } catch { /* skip a corrupt stored font */ }
+  }
+  if (customFonts.size) {
+    $("customFontNote").textContent =
+      `ကိုယ်ပိုင် font ${customFonts.size} ခု သိမ်းထားပါတယ်။ Font ရွေးတဲ့နေရာမှာ ရွေးသုံးနိုင်ပါတယ်။`;
+  }
+}
+$("fontInput").addEventListener("change", async (event) => {
+  const files = [...(event.target.files || [])];
+  event.target.value = ""; // allow re-adding the same file later
+  if (!files.length) return;
+  let added = 0;
+  let lastFamily = null;
+  for (const file of files) {
+    if (!isSupportedFontFile(file.name)) {
+      showStatus(`“${file.name}” က font ဖိုင် မဟုတ်ပါဘူး။ .ttf / .otf / .woff / .woff2 ဖိုင်ပဲ ရပါတယ်။`, "error");
+      continue;
+    }
+    if (file.size > MAX_FONT_BYTES) {
+      showStatus(`“${file.name}” က ${formatBytes(file.size)} ရှိပြီး 10 MB ထက် ကြီးနေပါတယ်။ ပိုသေးတဲ့ font ဖိုင် ရွေးပေးပါ။`, "error");
+      continue;
+    }
+    const suffix = `${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`;
+    const { label, family } = fontFamilyFromFileName(file.name, suffix);
+    try {
+      await registerCustomFont({ family, label, blob: file, persisted: false });
+    } catch {
+      showStatus(`“${file.name}” font ကို ဖတ်လို့မရပါဘူး။ ဖိုင် ပျက်နေတာ ဖြစ်နိုင်ပါတယ်။ တခြား font ဖိုင်နဲ့ စမ်းကြည့်ပါ။`, "error");
+      continue;
+    }
+    try {
+      await fontDbOp("readwrite", (store) => store.put({ family, label, blob: file }));
+      customFonts.get(family).persisted = true;
+    } catch {
+      $("customFontNote").textContent =
+        "Font ကို ဒီတစ်ခါပဲ သုံးလို့ ရပါမယ် (browser က အမြဲသိမ်းခွင့် မပေးလို့ပါ)။";
+    }
+    added++;
+    lastFamily = family;
+  }
+  if (added && lastFamily) {
+    $("fontFamilySelect").value = lastFamily;
+    await ensureFontLoaded(lastFamily);
+    updateSubtitlePreview();
+    showStatus(
+      `ကိုယ်ပိုင် font ${added} ခု ထည့်ပြီးပါပြီ။ အခု အဲဒီ font ကို ရွေးထားပေးပါတယ်။ ` +
+      "စာတန်းထိုးနဲ့ Thumbnail မှာ သုံးနိုင်ပါတယ်။ Font က ဖုန်းပေါ်မှာပဲ ရှိပါတယ်။",
+      "ok",
+    );
+  }
+});
+loadStoredFonts();
+function syncSubtitlePosUi() {
+  const xPct = Math.round(state.subtitlePos.x * 100);
+  const yPct = Math.round(state.subtitlePos.y * 100);
+  $("subtitleXRange").value = String(xPct);
+  $("subtitleYRange").value = String(yPct);
+  $("subtitleXVal").textContent = `(${xPct}%)`;
+  $("subtitleYVal").textContent = `(${yPct}%)`;
+  $("subtitlePosReadout").textContent = `ဘယ်–ညာ ${xPct}% · အပေါ်–အောက် ${yPct}%`;
+}
+function setSubtitlePos(pos, { preset = null } = {}) {
+  state.subtitlePos = clampSubtitlePos(pos);
+  $("subtitlePositionSelect").value = preset || "custom";
+  syncSubtitlePosUi();
+  updateSubtitlePreview();
+}
 function updateSubtitlePreview() {
   const style = subtitleStyle();
   $("fontSizeVal").textContent = `(${Math.round(style.sizeScale * 100)}%)`;
@@ -1093,73 +1263,130 @@ function updateSubtitlePreview() {
   const sample = script
     ? (cueTimeline(script, 10)[0]?.text || script.split("\n")[0])
     : "မြန်မာ စာတန်းထိုး နမူနာ";
-  el.textContent = sample;
-  el.className = "subtitle-preview";
+  $("subtitleText").textContent = sample;
   const c = contentRect();
-  el.style.left = `${c.x + style.x * c.w}px`;
-  el.style.top = `${c.y + style.y * c.h}px`;
+  if (c.w > 0 && c.h > 0) {
+    el.style.left = `${c.x + style.x * c.w}px`;
+    el.style.top = `${c.y + style.y * c.h}px`;
+    // Centre guides follow the letterboxed video content box.
+    $("subtitleGuideX").style.left = `${c.x + c.w / 2}px`;
+    $("subtitleGuideX").style.top = `${c.y}px`;
+    $("subtitleGuideX").style.height = `${c.h}px`;
+    $("subtitleGuideY").style.top = `${c.y + c.h / 2}px`;
+    $("subtitleGuideY").style.left = `${c.x}px`;
+    $("subtitleGuideY").style.width = `${c.w}px`;
+  }
   el.style.fontFamily = `"${style.family}", "Myanmar Text", sans-serif`;
   const stageW = $("editStage").clientWidth || 360;
-  el.style.fontSize = `${clamp(stageW * 0.045 * style.sizeScale, 13, 40)}px`;
+  $("subtitleText").style.fontSize = `${clamp(stageW * 0.045 * style.sizeScale, 13, 40)}px`;
   el.style.color = style.color;
   el.style.background = style.background ? "rgba(0,0,0,0.58)" : "transparent";
   el.style.textShadow = style.outline
     ? "-1.5px 0 #000, 1.5px 0 #000, 0 -1.5px #000, 0 1.5px #000, 0 2px 6px rgba(0,0,0,.8)"
     : "none";
   el.hidden = !$("burnSubtitles").checked;
+  syncSubtitlePosUi();
 }
 for (const id of [
   "fontFamilySelect", "fontSizeRange", "fontColorSelect",
-  "subtitlePositionSelect", "subtitleOutline", "subtitleBackground",
-  "burnSubtitles",
+  "subtitleOutline", "subtitleBackground", "burnSubtitles",
 ]) {
   $(id).addEventListener("input", updateSubtitlePreview);
   $(id).addEventListener("change", updateSubtitlePreview);
 }
-window.addEventListener("resize", updateSubtitlePreview);
+window.addEventListener("resize", () => {
+  requestAnimationFrame(updateSubtitlePreview);
+});
+window.addEventListener("orientationchange", () => {
+  setTimeout(() => requestAnimationFrame(updateSubtitlePreview), 120);
+});
 
-// Preset positions set the dragged centre; dragging switches to "custom".
+// Preset positions set the centre; dragging/sliders switch to "custom".
 $("subtitlePositionSelect").addEventListener("change", () => {
   const value = $("subtitlePositionSelect").value;
-  if (value === "top") state.subtitlePos = { x: 0.5, y: 0.1 };
-  else if (value === "middle") state.subtitlePos = { x: 0.5, y: 0.5 };
-  else if (value === "bottom") state.subtitlePos = { x: 0.5, y: 0.9 };
-  updateSubtitlePreview();
+  if (value === "top") setSubtitlePos({ x: 0.5, y: 0.1 }, { preset: "top" });
+  else if (value === "middle") setSubtitlePos({ x: 0.5, y: 0.5 }, { preset: "middle" });
+  else if (value === "bottom") setSubtitlePos({ x: 0.5, y: 0.9 }, { preset: "bottom" });
 });
 $("subtitleCenterBtn").addEventListener("click", () => {
-  state.subtitlePos = { x: 0.5, y: 0.5 };
-  $("subtitlePositionSelect").value = "middle";
-  updateSubtitlePreview();
-  showStatus("စာတန်းထိုးကို အလယ်ဗဟိုမှာ ထားလိုက်ပါပြီ။ လက်ချောင်းနဲ့ ဆွဲပြီး နေရာရွှေ့နိုင်ပါတယ်။", "ok");
+  setSubtitlePos({ x: 0.5, y: 0.5 }, { preset: "middle" });
+  showStatus("စာတန်းထိုးကို အလယ်ဗဟိုမှာ ထားလိုက်ပါပြီ။ “✥ ရွှေ့မယ်” ကို ဖိဆွဲပြီးဖြစ်စေ၊ slider တွေနဲ့ဖြစ်စေ နေရာရွှေ့နိုင်ပါတယ်။", "ok");
 });
 
-// Drag the subtitle preview anywhere on the video with a finger.
-let subtitleDragOffset = null;
+// Precise sliders — the reliable fallback when dragging feels awkward.
+$("subtitleXRange").addEventListener("input", () => {
+  setSubtitlePos({ x: Number($("subtitleXRange").value) / 100, y: state.subtitlePos.y });
+});
+$("subtitleYRange").addEventListener("input", () => {
+  setSubtitlePos({ x: state.subtitlePos.x, y: Number($("subtitleYRange").value) / 100 });
+});
+document.querySelectorAll("[data-nudge]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const [dx, dy] = btn.dataset.nudge.split(",").map(Number);
+    setSubtitlePos({ x: state.subtitlePos.x + dx, y: state.subtitlePos.y + dy });
+  });
+});
+
+// Drag the subtitle anywhere on the video with a finger. The whole box
+// (handle + padded area) is the hit target; touch-action:none plus
+// preventDefault keeps the page from scrolling mid-drag.
+let subtitleDrag = null; // { pointerId, offsetX, offsetY }
+function endSubtitleDrag(showMessage) {
+  if (!subtitleDrag) return;
+  subtitleDrag = null;
+  $("subtitlePreview").classList.remove("dragging");
+  $("subtitleGuideX").hidden = true;
+  $("subtitleGuideY").hidden = true;
+  $("subtitlePosReadout").hidden = true;
+  if (showMessage) {
+    showStatus("စာတန်းထိုး နေရာ သတ်မှတ်ပြီးပါပြီ။ ထုတ်တဲ့ ဗီဒီယိုမှာလည်း ဒီနေရာမှာပဲ ပေါ်ပါမယ်။", "ok");
+  }
+}
 $("subtitlePreview").addEventListener("pointerdown", (event) => {
   if (state.drawingBlur) return;
   event.preventDefault();
-  $("subtitlePreview").setPointerCapture(event.pointerId);
+  try { $("subtitlePreview").setPointerCapture(event.pointerId); } catch { /* older browser */ }
   const p = pointerToNormalized(event);
-  subtitleDragOffset = { x: state.subtitlePos.x - p.x, y: state.subtitlePos.y - p.y };
+  subtitleDrag = {
+    pointerId: event.pointerId,
+    offsetX: state.subtitlePos.x - p.x,
+    offsetY: state.subtitlePos.y - p.y,
+  };
+  $("subtitlePreview").classList.add("dragging");
+  $("subtitlePosReadout").hidden = false;
+  syncSubtitlePosUi();
 });
 $("subtitlePreview").addEventListener("pointermove", (event) => {
-  if (!subtitleDragOffset) return;
+  if (!subtitleDrag || event.pointerId !== subtitleDrag.pointerId) return;
   event.preventDefault();
   const p = pointerToNormalized(event);
-  state.subtitlePos = clampSubtitlePos({
-    x: p.x + subtitleDragOffset.x,
-    y: p.y + subtitleDragOffset.y,
+  const snapped = snapSubtitlePos({
+    x: p.x + subtitleDrag.offsetX,
+    y: p.y + subtitleDrag.offsetY,
   });
+  state.subtitlePos = { x: snapped.x, y: snapped.y };
   $("subtitlePositionSelect").value = "custom";
+  $("subtitleGuideX").hidden = !snapped.snappedX;
+  $("subtitleGuideY").hidden = !snapped.snappedY;
   updateSubtitlePreview();
 });
-for (const type of ["pointerup", "pointercancel"]) {
-  $("subtitlePreview").addEventListener(type, () => {
-    if (!subtitleDragOffset) return;
-    subtitleDragOffset = null;
-    showStatus("စာတန်းထိုး နေရာ သတ်မှတ်ပြီးပါပြီ။ ထုတ်တဲ့ ဗီဒီယိုမှာလည်း ဒီနေရာမှာပဲ ပေါ်ပါမယ်။", "ok");
-  });
-}
+$("subtitlePreview").addEventListener("pointerup", (event) => {
+  if (subtitleDrag && event.pointerId === subtitleDrag.pointerId) endSubtitleDrag(true);
+});
+$("subtitlePreview").addEventListener("pointercancel", () => endSubtitleDrag(false));
+$("subtitlePreview").addEventListener("lostpointercapture", () => endSubtitleDrag(false));
+// Keyboard arrows nudge the focused subtitle box too.
+$("subtitlePreview").addEventListener("keydown", (event) => {
+  const step = event.shiftKey ? 0.05 : 0.02;
+  const moves = {
+    ArrowLeft: [-step, 0], ArrowRight: [step, 0],
+    ArrowUp: [0, -step], ArrowDown: [0, step],
+  };
+  const move = moves[event.key];
+  if (!move) return;
+  event.preventDefault();
+  setSubtitlePos({ x: state.subtitlePos.x + move[0], y: state.subtitlePos.y + move[1] });
+});
 
 $("trimStart").addEventListener("input", () => {
   const start = Number($("trimStart").value);

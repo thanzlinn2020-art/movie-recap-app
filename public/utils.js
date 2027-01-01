@@ -437,3 +437,47 @@ export async function concatAudioBlobs(blobs) {
   }
   return concatWavBlobs(blobs);
 }
+
+/** Snap a subtitle centre to the frame centre lines when close (for dragging). */
+export function snapSubtitlePos(pos, threshold = 0.02) {
+  const p = clampSubtitlePos(pos);
+  return {
+    x: Math.abs(p.x - 0.5) <= threshold ? 0.5 : p.x,
+    y: Math.abs(p.y - 0.5) <= threshold ? 0.5 : p.y,
+    snappedX: Math.abs(p.x - 0.5) <= threshold,
+    snappedY: Math.abs(p.y - 0.5) <= threshold,
+  };
+}
+
+/**
+ * Turn an uploaded font file name into a safe display label and a unique
+ * CSS font-family name. The family is ASCII-only so canvas/CSS quoting is
+ * always safe, even when the file name is Burmese.
+ */
+export function fontFamilyFromFileName(fileName, suffix = "") {
+  const raw = String(fileName || "font").split(/[\\/]/).pop() || "font";
+  const base = raw.replace(/\.(ttf|otf|woff2?|TTF|OTF|WOFF2?)$/, "");
+  const label = base
+    .replace(/[_-]+/g, " ")
+    .replace(/["'\\<>]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 40) || "ကိုယ်ပိုင် font";
+  const slug = base
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 32);
+  let hash = 0;
+  for (const ch of raw) hash = ((hash * 31) + ch.codePointAt(0)) >>> 0;
+  const unique = String(suffix || hash.toString(36)).replace(/[^a-zA-Z0-9-]/g, "");
+  return {
+    label,
+    family: `CustomFont-${slug || "font"}-${unique}`,
+  };
+}
+
+/** True when a file name has a supported font extension. */
+export function isSupportedFontFile(fileName) {
+  return /\.(ttf|otf|woff|woff2)$/i.test(String(fileName || ""));
+}
