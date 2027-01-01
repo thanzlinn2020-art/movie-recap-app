@@ -336,6 +336,19 @@ export function autoFitSpeed(narrationDuration, clipDuration, bakedSpeed = 1) {
 }
 
 /**
+ * Clamp a dragged subtitle centre (normalized 0–1 coordinates) so the
+ * subtitle box stays inside the video frame.
+ */
+export function clampSubtitlePos(pos) {
+  const x = Number(pos?.x);
+  const y = Number(pos?.y);
+  return {
+    x: clamp(Number.isFinite(x) ? x : 0.5, 0.08, 0.92),
+    y: clamp(Number.isFinite(y) ? y : 0.9, 0.05, 0.95),
+  };
+}
+
+/**
  * Concatenate same-format MP3 buffers by byte concatenation. MP3 is a frame
  * stream, so joining complete same-format files this way plays correctly in
  * browsers and editors.

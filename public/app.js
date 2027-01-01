@@ -2,7 +2,7 @@ import {
   formatBytes, formatDuration, buildSrt, cueTimeline,
   estimateNarrationSeconds, encodeWav, bytesToBase64, clamp,
   splitTextChunks, concatAudioBlobs, FILTERS,
-  effectiveDuration, appliedPlaybackRate, autoFitSpeed,
+  effectiveDuration, appliedPlaybackRate, autoFitSpeed, clampSubtitlePos,
 } from "./utils.js";
 
 const $ = (id) => document.getElementById(id);
@@ -35,6 +35,7 @@ const state = {
   narrationBakedSpeed: 1, // speed already baked into the narration file
   narrationSpeedApplied: false, // true when generation baked the slider speed
   flip: false,
+  subtitlePos: { x: 0.5, y: 0.9 }, // dragged subtitle centre, normalized
   thumbnailBlob: null,
   thumbnailUrl: null,
   blurRect: null, // normalized {x, y, w, h} relative to video content box
@@ -896,6 +897,8 @@ function subtitleStyle() {
     sizeScale: Number($("fontSizeRange").value) / 100,
     color: $("fontColorSelect").value,
     position: $("subtitlePositionSelect").value,
+    x: state.subtitlePos.x,
+    y: state.subtitlePos.y,
     outline: $("subtitleOutline").checked,
     background: $("subtitleBackground").checked,
   };
@@ -915,7 +918,10 @@ function updateSubtitlePreview() {
     ? (cueTimeline(script, 10)[0]?.text || script.split("\n")[0])
     : "မြန်မာ စာတန်းထိုး နမူနာ";
   el.textContent = sample;
-  el.className = `subtitle-preview pos-${style.position}`;
+  el.className = "subtitle-preview";
+  const c = contentRect();
+  el.style.left = `${c.x + style.x * c.w}px`;
+  el.style.top = `${c.y + style.y * c.h}px`;
   el.style.fontFamily = `"${style.family}", "Myanmar Text", sans-serif`;
   const stageW = $("editStage").clientWidth || 360;
   el.style.fontSize = `${clamp(stageW * 0.045 * style.sizeScale, 13, 40)}px`;
@@ -935,6 +941,49 @@ for (const id of [
   $(id).addEventListener("change", updateSubtitlePreview);
 }
 window.addEventListener("resize", updateSubtitlePreview);
+
+// Preset positions set the dragged centre; dragging switches to "custom".
+$("subtitlePositionSelect").addEventListener("change", () => {
+  const value = $("subtitlePositionSelect").value;
+  if (value === "top") state.subtitlePos = { x: 0.5, y: 0.1 };
+  else if (value === "middle") state.subtitlePos = { x: 0.5, y: 0.5 };
+  else if (value === "bottom") state.subtitlePos = { x: 0.5, y: 0.9 };
+  updateSubtitlePreview();
+});
+$("subtitleCenterBtn").addEventListener("click", () => {
+  state.subtitlePos = { x: 0.5, y: 0.5 };
+  $("subtitlePositionSelect").value = "middle";
+  updateSubtitlePreview();
+  showStatus("စာတန်းထိုးကို အလယ်ဗဟိုမှာ ထားလိုက်ပါပြီ။ လက်ချောင်းနဲ့ ဆွဲပြီး နေရာရွှေ့နိုင်ပါတယ်။", "ok");
+});
+
+// Drag the subtitle preview anywhere on the video with a finger.
+let subtitleDragOffset = null;
+$("subtitlePreview").addEventListener("pointerdown", (event) => {
+  if (state.drawingBlur) return;
+  event.preventDefault();
+  $("subtitlePreview").setPointerCapture(event.pointerId);
+  const p = pointerToNormalized(event);
+  subtitleDragOffset = { x: state.subtitlePos.x - p.x, y: state.subtitlePos.y - p.y };
+});
+$("subtitlePreview").addEventListener("pointermove", (event) => {
+  if (!subtitleDragOffset) return;
+  event.preventDefault();
+  const p = pointerToNormalized(event);
+  state.subtitlePos = clampSubtitlePos({
+    x: p.x + subtitleDragOffset.x,
+    y: p.y + subtitleDragOffset.y,
+  });
+  $("subtitlePositionSelect").value = "custom";
+  updateSubtitlePreview();
+});
+for (const type of ["pointerup", "pointercancel"]) {
+  $("subtitlePreview").addEventListener(type, () => {
+    if (!subtitleDragOffset) return;
+    subtitleDragOffset = null;
+    showStatus("စာတန်းထိုး နေရာ သတ်မှတ်ပြီးပါပြီ။ ထုတ်တဲ့ ဗီဒီယိုမှာလည်း ဒီနေရာမှာပဲ ပေါ်ပါမယ်။", "ok");
+  });
+}
 
 $("trimStart").addEventListener("input", () => {
   const start = Number($("trimStart").value);
@@ -1002,6 +1051,7 @@ $("drawBlurBtn").addEventListener("click", () => {
   state.drawingBlur = !state.drawingBlur;
   $("blurOverlay").classList.toggle("drawing", state.drawingBlur);
   $("blurOverlay").style.pointerEvents = state.drawingBlur ? "auto" : "none";
+  $("subtitlePreview").style.pointerEvents = state.drawingBlur ? "none" : "auto";
   $("drawBlurBtn").setAttribute("aria-pressed", String(state.drawingBlur));
   $("drawBlurBtn").textContent = state.drawingBlur ? "ဆွဲတာ ပြီးပြီ" : "ဝေဝါးကွက် ဆွဲမယ်";
   if (state.drawingBlur) showStatus("ဗီဒီယိုပေါ်မှာ လက်ချောင်းနဲ့ ဖုံးချင်တဲ့ နေရာကို ဆွဲပါ။", "info");
@@ -1103,11 +1153,10 @@ function drawBurnedSubtitle(ctx, W, H, text, style = subtitleStyle()) {
     W * 0.94,
     Math.max(...lines.map((l) => ctx.measureText(l).width)) + fontSize * 1.2,
   );
-  const boxX = (W - boxW) / 2;
-  let boxY;
-  if (style.position === "top") boxY = H * 0.045;
-  else if (style.position === "middle") boxY = (H - boxH) / 2;
-  else boxY = H - boxH - H * 0.045;
+  const pos = clampSubtitlePos(style);
+  const boxX = clamp(pos.x * W - boxW / 2, W * 0.02, Math.max(W * 0.02, W * 0.98 - boxW));
+  const boxY = clamp(pos.y * H - boxH / 2, H * 0.02, Math.max(H * 0.02, H * 0.98 - boxH));
+  const textX = boxX + boxW / 2;
   if (style.background) {
     ctx.fillStyle = "rgba(0, 0, 0, 0.58)";
     ctx.beginPath();
@@ -1121,10 +1170,10 @@ function drawBurnedSubtitle(ctx, W, H, text, style = subtitleStyle()) {
       ctx.lineWidth = Math.max(3, fontSize * 0.14);
       ctx.strokeStyle = "rgba(0,0,0,0.9)";
       ctx.lineJoin = "round";
-      ctx.strokeText(line, W / 2, y);
+      ctx.strokeText(line, textX, y);
     }
     ctx.fillStyle = style.color;
-    ctx.fillText(line, W / 2, y);
+    ctx.fillText(line, textX, y);
   });
 }
 
@@ -1451,18 +1500,26 @@ $("makeThumbnailBtn").addEventListener("click", async () => {
     ctx.textBaseline = "middle";
     const lines = wrapSubtitleLines(ctx, title, W * 0.9).slice(0, 3);
     const lineHeight = fontSize * 1.4;
+    const pos = clampSubtitlePos(style);
+    const textX = clamp(pos.x * W, W * 0.1, W * 0.9);
     let startY;
     if (style.position === "top") startY = H * 0.06 + lineHeight / 2;
     else if (style.position === "middle") startY = H / 2 - (lines.length - 1) * lineHeight / 2;
-    else startY = H - H * 0.06 - (lines.length - 0.5) * lineHeight;
+    else if (style.position === "custom") {
+      startY = clamp(
+        pos.y * H - ((lines.length - 1) * lineHeight) / 2,
+        lineHeight / 2,
+        H - lineHeight / 2,
+      );
+    } else startY = H - H * 0.06 - (lines.length - 0.5) * lineHeight;
     lines.forEach((line, i) => {
       const y = startY + i * lineHeight;
       ctx.lineWidth = Math.max(4, fontSize * 0.16);
       ctx.strokeStyle = "rgba(0,0,0,0.92)";
       ctx.lineJoin = "round";
-      ctx.strokeText(line, W / 2, y);
+      ctx.strokeText(line, textX, y);
       ctx.fillStyle = style.color;
-      ctx.fillText(line, W / 2, y);
+      ctx.fillText(line, textX, y);
     });
   }
 

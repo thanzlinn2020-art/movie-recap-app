@@ -186,14 +186,14 @@ input[type="text"]:focus { outline: 2px solid var(--gold); border-color: var(--g
 }
 .flipped { transform: scaleX(-1); }
 .subtitle-preview {
-  position: absolute; left: 50%; transform: translateX(-50%);
-  max-width: 92%; text-align: center; pointer-events: none;
+  position: absolute; left: 50%; top: 90%; transform: translate(-50%, -50%);
+  max-width: 92%; text-align: center; pointer-events: auto;
   font-weight: 700; line-height: 1.45; padding: 6px 14px;
   border-radius: 12px; z-index: 3; word-break: break-word;
+  touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none;
+  border: 1.5px dashed rgba(255, 255, 255, .55);
 }
-.subtitle-preview.pos-bottom { bottom: 4.5%; }
-.subtitle-preview.pos-middle { top: 50%; transform: translate(-50%, -50%); }
-.subtitle-preview.pos-top { top: 4.5%; }
+.subtitle-preview:active { cursor: grabbing; }
 .thumbnail-preview {
   display: block; width: 100%; max-height: 420px; object-fit: contain;
   border-radius: 12px; background: #000; margin: 10px 0;

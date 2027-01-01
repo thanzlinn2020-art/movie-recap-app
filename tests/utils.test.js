@@ -182,3 +182,11 @@ test("concatAudioBlobs joins mp3 chunks by bytes", async () => {
   assert.equal(blob.type, "audio/mpeg");
   assert.deepEqual([...new Uint8Array(await blob.arrayBuffer())], [1, 2, 3]);
 });
+
+import { clampSubtitlePos } from "../public/utils.js";
+
+test("clampSubtitlePos keeps dragged subtitle inside the frame", () => {
+  assert.deepEqual(clampSubtitlePos({ x: 0.5, y: 0.9 }), { x: 0.5, y: 0.9 });
+  assert.deepEqual(clampSubtitlePos({ x: -1, y: 2 }), { x: 0.08, y: 0.95 });
+  assert.deepEqual(clampSubtitlePos({}), { x: 0.5, y: 0.9 });
+});
