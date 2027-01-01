@@ -1,5 +1,6 @@
 import {
-  formatBytes, formatDuration, buildSrt, cueTimeline,
+  formatBytes, formatDuration, buildSrtFromCues, cueTimeline,
+  cueTimelineFromChunks, scaleCues, applyCueOffset, alignCuesToWords,
   estimateNarrationSeconds, encodeWav, bytesToBase64, clamp,
   splitTextChunks, concatAudioBlobs, FILTERS,
   effectiveDuration, appliedPlaybackRate, autoFitSpeed, clampSubtitlePos,
@@ -17,7 +18,9 @@ const AUDIO_CHUNK_SECONDS = 55; // max WAV chunk sent per AI request (body cap)
 const MAX_TRANSCRIPT_CHARS = 40000;
 const MAX_NARRATION_BYTES = 100 * 1024 * 1024;
 const MAX_SCRIPT_CHARS = 16000;
-const TTS_CHUNK_CHARS = 1200;
+// Small TTS chunks (~20 s of speech each): subtitle cues anchor to each
+// chunk's real duration, so timing drift cannot accumulate past one chunk.
+const TTS_CHUNK_CHARS = 260;
 const MAX_PAYLOAD_CHARS = 3_700_000; // safely under Vercel's 4.5 MB body cap
 
 const state = {
@@ -44,6 +47,11 @@ const state = {
   narrationIsAi: false,
   narrationBakedSpeed: 1, // speed already baked into the narration file
   narrationSpeedApplied: false, // true when generation baked the slider speed
+  narrationChunks: null, // [{text, duration}] per TTS chunk, file timeline
+  narrationScript: null, // script snapshot the narration was generated from
+  alignedCues: null, // word-aligned cues, narration-file timeline
+  alignedScript: null, // script snapshot the alignment was computed for
+  alignBusy: false,
   flip: false,
   subtitlePos: { x: 0.5, y: 0.9 }, // dragged subtitle centre, normalized
   thumbnailBlob: null,
@@ -138,6 +146,11 @@ function clearPartWork() {
   state.narrationDuration = 0;
   state.narrationBakedSpeed = 1;
   state.narrationSpeedApplied = false;
+  state.narrationChunks = null;
+  state.narrationScript = null;
+  state.alignedCues = null;
+  state.alignedScript = null;
+  $("subtitleOffsetRange").value = "0";
   if (state.thumbnailUrl) URL.revokeObjectURL(state.thumbnailUrl);
   state.thumbnailBlob = null;
   state.thumbnailUrl = null;
@@ -154,6 +167,7 @@ function clearPartWork() {
   $("narrationWrap").hidden = true;
   $("resultWrap").hidden = true;
   refreshButtons();
+  refreshTimingInfo();
 }
 function hasPartWork() {
   return Boolean($("scriptText").value.trim() || state.narrationBlob || state.resultBlob);
@@ -276,12 +290,18 @@ function refreshButtons() {
     state.aiThumbnailBusy || !($("aiThumbnailConsent").checked && state.videoFile);
   $("aiThumbnailRegenBtn").disabled = state.aiThumbnailBusy;
   $("scriptCount").textContent = `စာလုံး ${$("scriptText").value.trim().length} လုံး`;
+  $("alignBtn").disabled = state.alignBusy ||
+    !($("alignConsent").checked && state.narrationBlob && $("scriptText").value.trim());
 }
 $("scriptConsent").addEventListener("change", refreshButtons);
 $("ttsConsent").addEventListener("change", refreshButtons);
 $("aiThumbnailConsent").addEventListener("change", refreshButtons);
+$("alignConsent").addEventListener("change", refreshButtons);
 $("scriptText").addEventListener("input", () => {
+  // Editing the script invalidates chunk/aligned timing automatically:
+  // currentCues() compares against the narration/alignment snapshots.
   refreshButtons();
+  refreshTimingInfo();
   updateSubtitlePreview();
 });
 
@@ -792,13 +812,77 @@ function downloadBlob(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
-function currentSrt() {
+function subtitleOffset() {
+  return clamp(Number($("subtitleOffsetRange").value) || 0, -2, 2);
+}
+
+/**
+ * The one cue list used by export, preview and SRT — same origin
+ * (narration start) and same effective playback timeline everywhere.
+ * Layered timing, best first:
+ *  1. "aligned"  — word timestamps from Groq/AssemblyAI.
+ *  2. "chunk"    — anchored to each TTS chunk's real duration.
+ *  3. "estimate" — character-proportional across the narration.
+ * Chunk/aligned cues live in narration-file time and are scaled by
+ * baked/slider, exactly matching the playbackRate applied to the audio,
+ * so speed is never double-applied. The manual offset is added last.
+ */
+function currentCues() {
   const script = $("scriptText").value.trim();
-  if (!script) return null;
-  const duration = state.narrationDuration > 0
-    ? effectiveDuration(state.narrationDuration, currentSpeed(), state.narrationBakedSpeed)
-    : estimateNarrationSeconds(script) / currentSpeed();
-  return buildSrt(script, duration);
+  if (!script) return { cues: [], mode: "estimate" };
+  const offset = subtitleOffset();
+  if (!state.narrationBlob || !(state.narrationDuration > 0)) {
+    const duration = estimateNarrationSeconds(script) / currentSpeed();
+    return { cues: applyCueOffset(cueTimeline(script, duration), offset), mode: "estimate" };
+  }
+  const factor = state.narrationBakedSpeed / currentSpeed();
+  let base;
+  let mode;
+  if (state.alignedCues?.length && state.alignedScript === script) {
+    base = state.alignedCues;
+    mode = "aligned";
+  } else if (state.narrationChunks?.length && state.narrationScript === script) {
+    base = cueTimelineFromChunks(state.narrationChunks);
+    mode = "chunk";
+  } else {
+    base = cueTimeline(script, state.narrationDuration);
+    mode = "estimate";
+  }
+  return { cues: applyCueOffset(scaleCues(base, factor), offset), mode };
+}
+
+function timingModeLabel(mode) {
+  if (mode === "aligned") return "အသံနဲ့ ညှိပြီး";
+  if (mode === "chunk") return "အပိုင်းလိုက် ခန့်မှန်း";
+  return "ခန့်မှန်းချက်";
+}
+
+function refreshTimingInfo() {
+  const { mode } = currentCues();
+  let text;
+  if (mode === "aligned") {
+    text = "စာတန်းထိုး အချိန် — အသံနဲ့ ညှိပြီး ဖြစ်ပါတယ်။ စကားလုံးတစ်လုံးချင်းရဲ့ အချိန်အတိုင်း ချိန်ထားလို့ အသံနဲ့ အတိအကျ ကိုက်ပါမယ်။";
+  } else if (mode === "chunk") {
+    text = "စာတန်းထိုး အချိန် — အပိုင်းလိုက် ခန့်မှန်း ဖြစ်ပါတယ်။ အသံအပိုင်းတစ်ခုချင်းရဲ့ ကြာချိန်အတိအကျနဲ့ ချိန်ထားလို့ အရင်ထက် အများကြီး ပိုကိုက်ပါမယ်။ ပိုတိကျချင်ရင် 🎯 ခလုတ်နဲ့ အသံနဲ့ ညှိနိုင်ပါတယ်။";
+  } else if (state.narrationBlob) {
+    text = "စာတန်းထိုး အချိန် — ခန့်မှန်းချက် ဖြစ်ပါတယ် (စာလုံးအရေအတွက်အပေါ် မူတည်ပါတယ်)။ 🎯 ခလုတ်နဲ့ အသံနဲ့ ညှိရင် ပိုတိကျပါမယ်။";
+  } else {
+    text = "စာတန်းထိုး အချိန် — ခန့်မှန်းချက် ဖြစ်ပါတယ်။ အသံ ထုတ်ပြီးရင် အပိုင်းလိုက် အချိန်နဲ့ ပိုတိကျလာပါမယ်။";
+  }
+  $("timingInfo").textContent = text;
+  $("timingInfo2").textContent = text;
+  $("srtInfo").textContent =
+    `SRT အချိန်က “${timingModeLabel(mode)}” ပုံစံနဲ့ ထုတ်ပေးပါမယ်။ ` +
+    "ထုတ်တဲ့ ဗီဒီယိုထဲက စာတန်းထိုးနဲ့ အချိန်အတူတူပါပဲ။";
+  const offset = subtitleOffset();
+  $("subtitleOffsetVal").textContent =
+    `(${offset > 0 ? "+" : ""}${offset.toFixed(1)} စက္ကန့်)`;
+}
+
+function currentSrt() {
+  const { cues } = currentCues();
+  if (!cues.length) return null;
+  return buildSrtFromCues(cues);
 }
 function downloadSrt() {
   const srt = currentSrt();
@@ -807,7 +891,15 @@ function downloadSrt() {
     new Blob(["\ufeff" + srt], { type: "application/x-subrip;charset=utf-8" }),
     `movie-recap-part-${state.segmentIndex + 1}.srt`,
   );
-  showStatus("SRT ဖိုင် ဒေါင်းလုဒ် စတင်ပါပြီ။ အချိန်က ခန့်မှန်းချက်ဖြစ်ပြီး အတိအကျ မဟုတ်ပါဘူး။", "ok");
+  const { mode } = currentCues();
+  showStatus(
+    mode === "aligned"
+      ? "SRT ဖိုင် ဒေါင်းလုဒ် စတင်ပါပြီ။ အချိန်က အသံနဲ့ ညှိထားတာပါ။"
+      : mode === "chunk"
+        ? "SRT ဖိုင် ဒေါင်းလုဒ် စတင်ပါပြီ။ အချိန်က အပိုင်းလိုက် ခန့်မှန်းထားတာပါ။"
+        : "SRT ဖိုင် ဒေါင်းလုဒ် စတင်ပါပြီ။ အချိန်က ခန့်မှန်းချက်ဖြစ်ပြီး အတိအကျ မဟုတ်ပါဘူး။",
+    "ok",
+  );
 }
 $("downloadSrtBtn").addEventListener("click", downloadSrt);
 $("downloadSrtBtn2").addEventListener("click", downloadSrt);
@@ -853,6 +945,7 @@ function refreshSpeedInfo() {
       `${partLabel()} ကြာချိန်က ${formatDuration(segmentLength())} ပါ။`;
   }
   refreshTrimLabels();
+  refreshTimingInfo();
 }
 $("speedRange").addEventListener("input", refreshSpeedInfo);
 $("autoFitSpeedBtn").addEventListener("click", () => {
@@ -899,7 +992,7 @@ function loadAudioDuration(url) {
   });
 }
 
-async function setNarration(blob, { isAi, name, bakedSpeed = 1, label = null }) {
+async function setNarration(blob, { isAi, name, bakedSpeed = 1, label = null, chunks = null, script = null }) {
   if (state.narrationUrl) URL.revokeObjectURL(state.narrationUrl);
   state.narrationBlob = blob;
   state.narrationUrl = URL.createObjectURL(blob);
@@ -907,6 +1000,12 @@ async function setNarration(blob, { isAi, name, bakedSpeed = 1, label = null }) 
   state.narrationName = name;
   state.narrationBakedSpeed = bakedSpeed;
   state.narrationSpeedApplied = isAi && bakedSpeed !== 1;
+  // New narration invalidates any previous alignment; chunk timing only
+  // applies to the exact script this audio was generated from.
+  state.narrationChunks = chunks?.length ? chunks : null;
+  state.narrationScript = chunks?.length ? script : null;
+  state.alignedCues = null;
+  state.alignedScript = null;
   state.narrationDuration = await loadAudioDuration(state.narrationUrl);
   $("narrationPlayer").src = state.narrationUrl;
   $("narrationLabel").textContent = label || (isAi
@@ -914,6 +1013,7 @@ async function setNarration(blob, { isAi, name, bakedSpeed = 1, label = null }) 
     : "ကိုယ်ပိုင် တင်ထားသော အသံ");
   $("narrationWrap").hidden = false;
   refreshSpeedInfo();
+  refreshButtons();
 }
 
 $("generateTtsBtn").addEventListener("click", async () => {
@@ -934,6 +1034,7 @@ $("generateTtsBtn").addEventListener("click", async () => {
   btn.textContent = "အသံ ထုတ်နေပါတယ်… ခဏစောင့်ပါ";
   try {
     const blobs = [];
+    const chunkMeta = [];
     for (let i = 0; i < chunks.length; i++) {
       showStatus(
         chunks.length > 1
@@ -952,12 +1053,21 @@ $("generateTtsBtn").addEventListener("click", async () => {
         const data = await response.json().catch(() => null);
         throw new Error(data?.error || "AI အသံ မထုတ်နိုင်ခဲ့ပါဘူး။ ထပ်စမ်းကြည့်ပါ၊ ဒါမှမဟုတ် ကိုယ်ပိုင်အသံ တင်ပေးပါ။");
       }
-      blobs.push(await response.blob());
+      const chunkBlob = await response.blob();
+      blobs.push(chunkBlob);
+      // Exact decoded duration of this chunk anchors its subtitle cues.
+      const chunkUrl = URL.createObjectURL(chunkBlob);
+      const chunkDuration = await loadAudioDuration(chunkUrl);
+      URL.revokeObjectURL(chunkUrl);
+      chunkMeta.push({ text: chunks[i], duration: chunkDuration });
     }
+    const usableChunks = chunkMeta.every((c) => c.duration > 0) ? chunkMeta : null;
     const blob = await concatAudioBlobs(blobs);
     const ext = provider === "edge" ? "mp3" : "wav";
     await setNarration(blob, {
       isAi: true,
+      chunks: usableChunks,
+      script: text,
       name: `narration-part-${state.segmentIndex + 1}.${ext}`,
       bakedSpeed: speed,
       label: provider === "edge"
@@ -987,11 +1097,162 @@ $("narrationInput").addEventListener("change", async (event) => {
     return;
   }
   const ext = (file.name.split(".").pop() || "mp3").toLowerCase().replace(/[^a-z0-9]/g, "") || "mp3";
-  await setNarration(file, { isAi: false, name: `narration-part-${state.segmentIndex + 1}.${ext}` });
+  await setNarration(file, {
+    isAi: false,
+    name: `narration-part-${state.segmentIndex + 1}.${ext}`,
+    chunks: null,
+    script: null,
+  });
   if (!state.narrationDuration) {
     showStatus("အသံဖိုင် တင်ပြီးပေမယ့် ကြာချိန် ဖတ်လို့မရပါဘူး။ ဖွင့်ကြည့်လို့ ရရင် ဆက်သုံးနိုင်ပါတယ်။", "error");
   } else {
     showStatus("ကိုယ်ပိုင်အသံ တင်ပြီးပါပြီ။", "ok");
+  }
+});
+
+
+// ---------- subtitle auto-align (word timestamps) ----------
+async function decodeNarrationChunks() {
+  // Decode the narration and split it into ≤55 s 16 kHz mono WAV chunks,
+  // same payload-safe shape as segment audio extraction.
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) throw new Error("no-audiocontext");
+  const ctx = new AudioCtx();
+  let decoded;
+  try {
+    decoded = await ctx.decodeAudioData(await state.narrationBlob.arrayBuffer());
+  } finally {
+    ctx.close().catch(() => {});
+  }
+  if (decoded.duration > 900) throw new Error("narration-too-long");
+  const sampleRate = 16000;
+  const length = Math.max(1, Math.ceil(decoded.duration * sampleRate));
+  const offline = new OfflineAudioContext(1, length, sampleRate);
+  const source = offline.createBufferSource();
+  source.buffer = decoded;
+  source.connect(offline.destination);
+  source.start(0);
+  const rendered = await offline.startRendering();
+  const samples = rendered.getChannelData(0);
+  return splitSamples(samples, sampleRate, AUDIO_CHUNK_SECONDS).map((chunk) => {
+    let peak = 0;
+    for (let i = 0; i < chunk.samples.length; i += 16) {
+      peak = Math.max(peak, Math.abs(chunk.samples[i]));
+    }
+    return {
+      start: chunk.start,
+      audio: peak < 0.0005
+        ? null
+        : { mimeType: "audio/wav", data: bytesToBase64(encodeWav(chunk.samples, sampleRate)) },
+    };
+  });
+}
+
+$("alignBtn").addEventListener("click", async () => {
+  const script = $("scriptText").value.trim();
+  if (!state.narrationBlob || !script || !$("alignConsent").checked || state.alignBusy) return;
+  const btn = $("alignBtn");
+  state.alignBusy = true;
+  btn.disabled = true;
+  btn.textContent = "အချိန် ညှိနေပါတယ်… ခဏစောင့်ပါ";
+  try {
+    showStatus("ဇာတ်လမ်းပြောအသံကို ပြင်ဆင်နေပါတယ်…", "info", true);
+    const chunks = await decodeNarrationChunks();
+    const words = [];
+    let provider = "";
+    for (let i = 0; i < chunks.length; i++) {
+      if (!chunks[i].audio) continue; // silent piece: no words, offset kept
+      showStatus(
+        chunks.length > 1
+          ? `အသံနဲ့ အချိန်ညှိနေပါတယ်… အပိုင်း ${i + 1}/${chunks.length}`
+          : "အသံနဲ့ အချိန်ညှိနေပါတယ်…",
+        "info", true,
+      );
+      const response = await fetch("/api/transcribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          consent: true,
+          timestamps: true,
+          language: "my",
+          audio: chunks[i].audio,
+        }),
+      });
+      const data = await response.json().catch(() => null);
+      if (!response.ok) {
+        if (data?.code === "NO_TRANSCRIBER") {
+          throw new Error(
+            "Groq / AssemblyAI key မထည့်ရသေးလို့ အသံနဲ့ အချိန်ညှိလို့ မရသေးပါဘူး။ " +
+            "Vercel မှာ key ထည့်ပြီးမှ ထပ်စမ်းပါ။ လက်ရှိ စာတန်းထိုး အချိန်ကိုပဲ ဆက်သုံးထားပါတယ်။",
+          );
+        }
+        throw new Error(
+          (data?.error || "အသံကို စာသားပြောင်းလို့ မရခဲ့ပါဘူး။") +
+          " လက်ရှိ စာတန်းထိုး အချိန်ကိုပဲ ဆက်သုံးထားပါတယ်။",
+        );
+      }
+      provider = data.provider || provider;
+      for (const word of data.words || []) {
+        words.push({
+          text: word.text,
+          start: word.start + chunks[i].start,
+          end: word.end + chunks[i].start,
+        });
+      }
+    }
+    const result = alignCuesToWords(script, words, {
+      duration: state.narrationDuration,
+    });
+    if (!result) {
+      // Burmese ASR is weak (Whisper especially): never apply a bad match.
+      showStatus(
+        "အသံကို မှတ်မိမှု အားနည်းလို့ အချိန်ညှိတာ မအောင်မြင်ပါဘူး။ " +
+        "လက်ရှိ စာတန်းထိုး အချိန်ကိုပဲ ဆက်သုံးထားပါတယ်။ " +
+        "AssemblyAI key ထည့်ထားရင် ပိုကောင်းနိုင်ပါတယ်။",
+        "error",
+      );
+      return;
+    }
+    state.alignedCues = result.cues;
+    state.alignedScript = script;
+    refreshTimingInfo();
+    updateSubtitlePreview();
+    showStatus(
+      `အသံနဲ့ စာတန်းထိုး အချိန် ညှိပြီးပါပြီ (${provider === "assemblyai" ? "AssemblyAI" : "Groq"}၊ ` +
+      `စာသား ${Math.round(result.matchRatio * 100)}% ကိုက်ပါတယ်)။ ` +
+      "ထုတ်တဲ့ ဗီဒီယိုနဲ့ SRT မှာ ဒီအချိန်ကိုပဲ သုံးပါမယ်။",
+      "ok",
+    );
+  } catch (err) {
+    showStatus(
+      err?.message && /[က-႟]/.test(err.message)
+        ? err.message
+        : "အချိန်ညှိတာ အဆင်မပြေဖြစ်သွားပါတယ်။ လက်ရှိ စာတန်းထိုး အချိန်ကိုပဲ ဆက်သုံးထားပါတယ်။",
+      "error",
+    );
+  } finally {
+    state.alignBusy = false;
+    btn.textContent = "🎯 အသံနဲ့ စာတန်းထိုး အချိန်ညှိမယ်";
+    refreshButtons();
+  }
+});
+
+// Manual offset + timed preview share the same cue list as export/SRT.
+$("subtitleOffsetRange").addEventListener("input", () => {
+  refreshTimingInfo();
+  updateSubtitlePreview();
+});
+let lastPreviewCueText = null;
+$("narrationPlayer").addEventListener("timeupdate", () => {
+  const player = $("narrationPlayer");
+  if (player.paused || !state.narrationDuration) return;
+  // Player time is file time; cues are effective-timeline time.
+  const elapsed = player.currentTime * (state.narrationBakedSpeed / currentSpeed());
+  const cue = currentCues().cues.find((c) => elapsed >= c.start && elapsed < c.end);
+  const text = cue?.text || "";
+  if (text !== lastPreviewCueText) {
+    lastPreviewCueText = text;
+    if (text) $("subtitleText").textContent = text;
   }
 });
 
@@ -1276,7 +1537,7 @@ function updateSubtitlePreview() {
   const el = $("subtitlePreview");
   const script = $("scriptText").value.trim();
   const sample = script
-    ? (cueTimeline(script, 10)[0]?.text || script.split("\n")[0])
+    ? (currentCues().cues[0]?.text || script.split("\n")[0])
     : "မြန်မာ စာတန်းထိုး နမူနာ";
   $("subtitleText").textContent = sample;
   const c = contentRect();
@@ -1701,9 +1962,13 @@ async function exportVideo() {
 
   const script = $("scriptText").value.trim();
   const burn = $("burnSubtitles").checked && Boolean(script);
-  const timeline = burn
-    ? cueTimeline(script, effNarration > 0 ? effNarration : trimDuration)
-    : [];
+  // Same cue list + origin as SRT/preview: t=0 is the narration start.
+  // Without narration, cues spread across the trimmed clip instead.
+  const timeline = !burn
+    ? []
+    : state.narrationBlob
+      ? currentCues().cues
+      : applyCueOffset(cueTimeline(script, trimDuration), subtitleOffset());
   const filterCss = currentFilterCss();
   const flip = state.flip;
   const subStyle = subtitleStyle();
@@ -1790,6 +2055,12 @@ async function exportVideo() {
     drawVideoFrame(ctx, video, W, H, filterCss, flip);
 
     recorder.start(250);
+    // Origin audit: narration starts at startAt and cue elapsed time is
+    // measured from the same startAt, so burned cues and narration share
+    // t=0 (the ~80 ms recorded before startAt shifts both together in the
+    // file). Trim start only seeks the video; freeze-frame extension just
+    // pauses the video while elapsed/cues keep running. SRT uses the same
+    // cue list with t=0 at narration start.
     const startAt = actx.currentTime + 0.08;
     if (narrationBuffer) {
       narrationSource = actx.createBufferSource();
@@ -2166,6 +2437,8 @@ $("restartBtn").addEventListener("click", () => {
     segmentIndex: 0, segmentStart: 0, segmentEnd: 0,
     narrationBlob: null, narrationUrl: null, narrationDuration: 0,
     narrationBakedSpeed: 1, narrationSpeedApplied: false, flip: false,
+    narrationChunks: null, narrationScript: null,
+    alignedCues: null, alignedScript: null, alignBusy: false,
     thumbnailBlob: null, thumbnailUrl: null, thumbnailSource: null,
     aiThumbnailImage: null, aiThumbnailUrl: null,
     blurRect: null, resultBlob: null, resultUrl: null,
@@ -2177,6 +2450,8 @@ $("restartBtn").addEventListener("click", () => {
   $("scriptConsent").checked = false;
   $("ttsConsent").checked = false;
   $("aiThumbnailConsent").checked = false;
+  $("alignConsent").checked = false;
+  $("subtitleOffsetRange").value = "0";
   $("narrationWrap").hidden = true;
   $("resultWrap").hidden = true;
   $("thumbnailWrap").hidden = true;

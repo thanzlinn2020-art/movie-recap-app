@@ -101,12 +101,12 @@
       <label class="mode-card">
         <input type="radio" name="scriptMode" value="translate" checked>
         <span class="mode-name">ဘာသာပြန်</span>
-        <span class="mode-desc">ဗီဒီယိုထဲက စကားပြောသံကို အကျဉ်းမချုပ်ဘဲ သဘာဝကျတဲ့ မြန်မာဘာသာသို့ ပြန်ပေးပါတယ်</span>
+        <span class="mode-desc">မူရင်းစကားပြောကို အတိုင်းသား မြန်မာပြန်တာပါ။ စကားပြောခန်း များတဲ့ ဇာတ်လမ်းအတွက် ကောင်းပြီး အသံကြာချိန်က မူရင်းနဲ့ နီးစပ်နိုင်ပါတယ်</span>
       </label>
       <label class="mode-card">
         <input type="radio" name="scriptMode" value="summary">
         <span class="mode-name">ဇာတ်လမ်းအကျဉ်းချုပ်</span>
-        <span class="mode-desc">မြင်ရ ကြားရတာကိုပဲ အခြေခံပြီး တိုတိုရှင်းရှင်း မြန်မာ ဇာတ်လမ်းပြော စာသား ရေးပေးပါတယ်။ မမြင်ရတဲ့ အကြောင်းအရာကို ဖန်တီးမရေးပါဘူး</span>
+        <span class="mode-desc">မြင်ရကြားရတာကို ကိုယ်ပိုင်ဇာတ်ကြောင်းပြောသလို အတိုချုပ် ပြောတာပါ။ Movie recap အတွက် အဓိက သုံးတာဖြစ်ပြီး စကားပြောနည်း/အက်ရှင်များတဲ့ အခန်းအတွက် ကောင်းပါတယ်။ ကြာချိန်တိုပြီး ကိုယ်ပိုင်အသံဖြစ်လို့ copyright အန္တရာယ် နည်းနိုင်ပါတယ် (အာမခံချက်တော့ မဟုတ်ပါ)</span>
       </label>
     </fieldset>
 
@@ -191,8 +191,20 @@
       <button type="button" id="downloadNarrationBtn" class="btn btn-ghost btn-block">အသံဖိုင် ဒေါင်းလုဒ်လုပ်မယ်</button>
     </div>
 
+
+    <h3>စာတန်းထိုး အချိန်ညှိရန်</h3>
+    <p id="timingInfo" class="info" aria-live="polite">စာတန်းထိုး အချိန်က ခန့်မှန်းချက် ဖြစ်ပါတယ်။ အသံ ထုတ်ပြီးရင် ပိုတိကျအောင် ညှိနိုင်ပါတယ်။</p>
+    <div class="notice">
+      <p>အသံနဲ့ စာတန်းထိုး အချိန်ကို အတိအကျ ကိုက်အောင် ညှိဖို့ ဇာတ်လမ်းပြောအသံကို Groq / AssemblyAI ဆီ ပို့ပြီး စကားလုံးတစ်လုံးချင်းရဲ့ အချိန်ကို ယူပါမယ်။ အသံရှည်ရင် အပိုင်းငယ်ခွဲပြီး ပို့ပါမယ်။ ဆာဗာမှာ သိမ်းမထားပါဘူး။ မြန်မာအသံကို မှတ်မိမှု အားနည်းရင် အချိန်ညှိတာ မအောင်မြင်နိုင်ဘဲ လက်ရှိအချိန်ကိုပဲ ဆက်သုံးပါမယ်။</p>
+      <label class="check-row">
+        <input type="checkbox" id="alignConsent">
+        <span>နားလည်ပါတယ်၊ ဇာတ်လမ်းပြောအသံကို Groq / AssemblyAI ဆီ ပို့ခွင့်ပြုပါတယ်</span>
+      </label>
+    </div>
+    <button type="button" id="alignBtn" class="btn btn-ghost btn-block" disabled>🎯 အသံနဲ့ စာတန်းထိုး အချိန်ညှိမယ်</button>
+
     <h3>မြန်မာ စာတန်းထိုး (SRT)</h3>
-    <p class="info">စာသားကို အသံကြာချိန်နဲ့ ကိုက်အောင် ခွဲထားပါတယ်။ <strong>အချိန်ခန့်မှန်းချက် (အတိအကျမဟုတ်ပါ)</strong> — စာလုံးအရေအတွက်အပေါ် မူတည်ပြီး ခန့်မှန်းထားတာပါ။</p>
+    <p class="info" id="srtInfo">စာတန်းထိုး အချိန်က ခန့်မှန်းချက် ဖြစ်ပါတယ်။</p>
     <button type="button" id="downloadSrtBtn" class="btn btn-ghost btn-block">SRT စာတန်းထိုး ဒေါင်းလုဒ်လုပ်မယ်</button>
 
     <div class="nav-row">
@@ -321,6 +333,16 @@
       <span>စာတန်းထိုး နောက်ခံ အမည်း ထည့်မယ်</span>
     </label>
     <p class="info">အပေါ်က ဗီဒီယိုပေါ်မှာ စာတန်းထိုး နမူနာ မြင်ရပါမယ်။ Font ပုံစံက Thumbnail မှာလည်း သုံးပါမယ်။</p>
+
+
+    <label class="field-label" for="subtitleOffsetRange">စာတန်းထိုး အချိန်ရွှေ့မယ် <span id="subtitleOffsetVal" class="info">(0.0 စက္ကန့်)</span></label>
+    <input id="subtitleOffsetRange" type="range" min="-2" max="2" step="0.1" value="0">
+    <div class="row-between">
+      <span class="info">−2 စက္ကန့် (စောပေါ်)</span>
+      <span class="info">0</span>
+      <span class="info">+2 စက္ကန့် (နောက်ကျပေါ်)</span>
+    </div>
+    <p class="info" id="timingInfo2" aria-live="polite"></p>
 
     <label class="check-row">
       <input type="checkbox" id="burnSubtitles" checked>

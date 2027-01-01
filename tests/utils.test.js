@@ -289,3 +289,121 @@ test("isSupportedFontFile accepts font extensions only", () => {
     assert.equal(isSupportedFontFile(bad), false, bad);
   }
 });
+
+import {
+  cueTimelineFromChunks, scaleCues, applyCueOffset,
+  alignCuesToWords, buildSrtFromCues, normalizeAlignChars,
+} from "../public/utils.js";
+
+test("cueTimelineFromChunks anchors cues to real chunk durations", () => {
+  const cues = cueTimelineFromChunks([
+    { text: "ပထမ စာကြောင်း။ ဒုတိယ စာကြောင်း။", duration: 4 },
+    { text: "တတိယ စာကြောင်း။", duration: 6 },
+  ]);
+  assert.equal(cues.length, 3);
+  assert.equal(cues[0].start, 0);
+  // Chunk 1 cues end exactly at the chunk boundary, never drift past it.
+  assert.equal(cues[1].end, 4);
+  assert.equal(cues[2].start, 4);
+  assert.equal(cues[2].end, 10);
+});
+
+test("cueTimelineFromChunks estimates missing durations", () => {
+  const cues = cueTimelineFromChunks([{ text: "က".repeat(120), duration: 0 }]);
+  assert.ok(cues.length >= 1);
+  assert.ok(cues[cues.length - 1].end >= 9);
+  assert.deepEqual(cueTimelineFromChunks([]), []);
+  assert.deepEqual(cueTimelineFromChunks(null), []);
+});
+
+test("scaleCues maps file time to effective playback time", () => {
+  const cues = [{ start: 2, end: 4, text: "a" }];
+  // baked 1.0, slider 1.25 -> factor 0.8: heard earlier.
+  assert.deepEqual(scaleCues(cues, 0.8), [{ start: 1.6, end: 3.2, text: "a" }]);
+  assert.deepEqual(scaleCues(cues, 1), cues);
+  assert.deepEqual(scaleCues(cues, 0), cues);
+});
+
+test("applyCueOffset shifts, clamps at zero and keeps order", () => {
+  const cues = [
+    { start: 0, end: 2, text: "a" },
+    { start: 2, end: 4, text: "b" },
+  ];
+  assert.deepEqual(applyCueOffset(cues, 0.5).map((c) => c.start), [0.5, 2.5]);
+  const early = applyCueOffset(cues, -1.5);
+  assert.equal(early[0].start, 0);
+  assert.ok(early[0].end > early[0].start);
+  assert.ok(early[1].start >= early[0].end);
+  assert.ok(early[1].end > early[1].start);
+  // Offset is clamped to ±2 s.
+  assert.equal(applyCueOffset(cues, 99)[0].start, 2);
+});
+
+test("normalizeAlignChars strips punctuation and spaces, keeps marks", () => {
+  assert.deepEqual(normalizeAlignChars("သူက, အိမ်ထဲ!"), [..."သူကအိမ်ထဲ"]);
+  assert.deepEqual(normalizeAlignChars("Hello, World!"), [..."helloworld"]);
+});
+
+test("alignCuesToWords uses real word times per cue", () => {
+  const script = "သူက အိမ်ထဲ ဝင်လာတယ်။ ပြီးတော့ တံခါး ပိတ်လိုက်တယ်။";
+  const words = [
+    { text: "သူက", start: 0.5, end: 1.0 },
+    { text: "အိမ်ထဲ", start: 1.0, end: 1.6 },
+    { text: "ဝင်လာတယ်", start: 1.6, end: 2.4 },
+    { text: "ပြီးတော့", start: 3.0, end: 3.6 },
+    { text: "တံခါး", start: 3.6, end: 4.1 },
+    { text: "ပိတ်လိုက်တယ်", start: 4.1, end: 5.0 },
+  ];
+  const result = alignCuesToWords(script, words, { duration: 5.5 });
+  assert.ok(result);
+  assert.equal(result.matchRatio, 1);
+  assert.equal(result.cues.length, 2);
+  assert.equal(result.cues[0].start, 0.5);
+  assert.ok(Math.abs(result.cues[0].end - 2.4) < 0.01);
+  assert.equal(result.cues[1].start, 3.0);
+  assert.ok(Math.abs(result.cues[1].end - 5.0) < 0.01);
+});
+
+test("alignCuesToWords rejects garbled transcripts", () => {
+  const script = "သူက အိမ်ထဲ ဝင်လာတယ်။ ပြီးတော့ တံခါး ပိတ်လိုက်တယ်။";
+  const words = [
+    { text: "thuka", start: 0, end: 0.5 },
+    { text: "eintal", start: 0.5, end: 1 },
+    { text: "winlatel", start: 1, end: 1.5 },
+  ];
+  assert.equal(alignCuesToWords(script, words, { duration: 2 }), null);
+  assert.equal(alignCuesToWords(script, [], {}), null);
+  assert.equal(alignCuesToWords("", words, {}), null);
+});
+
+test("alignCuesToWords tolerates small ASR errors and gaps", () => {
+  const script = "သူက အိမ်ထဲ ဝင်လာတယ်။ ပြီးတော့ တံခါး ပိတ်လိုက်တယ်။ နောက်ဆုံးမှာ သူ ပြုံးလိုက်တယ်။";
+  const words = [
+    { text: "သူက", start: 0, end: 0.5 },
+    { text: "အိမ်ထဲ", start: 0.5, end: 1.1 },
+    { text: "ဝင်လာတယ်", start: 1.1, end: 1.9 },
+    // middle sentence misheard entirely
+    { text: "အင်း", start: 2.2, end: 2.5 },
+    { text: "နောက်ဆုံးမှာ", start: 4.0, end: 4.8 },
+    { text: "သူ", start: 4.8, end: 5.1 },
+    { text: "ပြုံးလိုက်တယ်", start: 5.1, end: 6.0 },
+  ];
+  const result = alignCuesToWords(script, words, { duration: 6.5 });
+  assert.ok(result);
+  assert.equal(result.cues.length, 3);
+  for (let i = 0; i < result.cues.length; i++) {
+    assert.ok(result.cues[i].end > result.cues[i].start);
+    if (i > 0) assert.ok(result.cues[i].start >= result.cues[i - 1].end);
+  }
+  assert.equal(result.cues[2].start, 4.0);
+});
+
+test("buildSrtFromCues renders explicit cue times", () => {
+  const srt = buildSrtFromCues([
+    { start: 0.5, end: 2.4, text: "ပထမ" },
+    { start: 3, end: 5, text: "ဒုတိယ" },
+  ]);
+  assert.match(srt, /00:00:00,500 --> 00:00:02,400/);
+  assert.match(srt, /00:00:03,000 --> 00:00:05,000/);
+  assert.equal(buildSrtFromCues([]), "");
+});

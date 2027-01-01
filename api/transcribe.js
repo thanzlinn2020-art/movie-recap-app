@@ -11,13 +11,32 @@ import {
 const MAX_AUDIO_DECODED = 3 * 1024 * 1024;
 const ASSEMBLY_POLL_TIMEOUT_MS = 50_000;
 
-async function transcribeGroq(keys, wavBuffer) {
+function cleanWords(words, { ms = false } = {}) {
+  if (!Array.isArray(words)) return [];
+  return words
+    .map((w) => ({
+      text: String(w?.word ?? w?.text ?? "").trim(),
+      start: (Number(w?.start) || 0) / (ms ? 1000 : 1),
+      end: (Number(w?.end) || 0) / (ms ? 1000 : 1),
+    }))
+    .filter((w) => w.text && w.end >= w.start)
+    .slice(0, 20000);
+}
+
+async function transcribeGroq(keys, wavBuffer, { timestamps = false, language = "" } = {}) {
   let lastStatus = 0;
   for (let i = 0; i < keys.length; i++) {
     const form = new FormData();
     form.append("file", new Blob([wavBuffer], { type: "audio/wav" }), "segment.wav");
     form.append("model", process.env.GROQ_WHISPER_MODEL || "whisper-large-v3-turbo");
-    form.append("response_format", "json");
+    // verbose_json + word granularity gives per-word timestamps for
+    // subtitle alignment; plain json is enough for script generation.
+    form.append("response_format", timestamps ? "verbose_json" : "json");
+    if (timestamps) {
+      form.append("timestamp_granularities[]", "word");
+      form.append("timestamp_granularities[]", "segment");
+    }
+    if (language) form.append("language", language);
     form.append("temperature", "0");
     let response;
     try {
@@ -34,7 +53,7 @@ async function transcribeGroq(keys, wavBuffer) {
     if (response.ok) {
       const data = await response.json().catch(() => null);
       const text = typeof data?.text === "string" ? data.text.trim() : "";
-      if (text) return text;
+      if (text) return { transcript: text, words: cleanWords(data?.words) };
       lastStatus = response.status;
       break; // empty transcript: another key won't change it
     }
@@ -47,7 +66,7 @@ async function transcribeGroq(keys, wavBuffer) {
   throw err;
 }
 
-async function assemblyAttempt(key, wavBuffer) {
+async function assemblyAttempt(key, wavBuffer, { language = "" } = {}) {
   const headers = { authorization: key };
   const upload = await fetch("https://api.assemblyai.com/v2/upload", {
     method: "POST",
@@ -66,14 +85,27 @@ async function assemblyAttempt(key, wavBuffer) {
   // If the account/model rejects the list (400), retry with Universal-2 only.
   let jobId = null;
   let lastStatus = 0;
-  for (const models of [["assemblyai-stt-3-7", "universal-2"], ["universal-2"]]) {
+  // Narration alignment knows the language (Burmese); script transcription
+  // of the original clip keeps auto-detection. If a model rejects the
+  // language code (400), the last variant retries with detection.
+  const variants = language
+    ? [
+        { models: ["assemblyai-stt-3-7", "universal-2"], lang: { language_code: language } },
+        { models: ["universal-2"], lang: { language_code: language } },
+        { models: ["universal-2"], lang: { language_detection: true } },
+      ]
+    : [
+        { models: ["assemblyai-stt-3-7", "universal-2"], lang: { language_detection: true } },
+        { models: ["universal-2"], lang: { language_detection: true } },
+      ];
+  for (const { models, lang } of variants) {
     const submit = await fetch("https://api.assemblyai.com/v2/transcript", {
       method: "POST",
       headers: { ...headers, "Content-Type": "application/json" },
       body: JSON.stringify({
         audio_url: uploadUrl,
         speech_models: models,
-        language_detection: true,
+        ...lang,
       }),
     });
     if (submit.ok) {
@@ -104,7 +136,8 @@ async function assemblyAttempt(key, wavBuffer) {
     const job = await poll.json().catch(() => null);
     if (job?.status === "completed") {
       const text = typeof job.text === "string" ? job.text.trim() : "";
-      if (text) return text;
+      // AssemblyAI word times are milliseconds.
+      if (text) return { transcript: text, words: cleanWords(job.words, { ms: true }) };
       throw new Error("assembly-empty");
     }
     if (job?.status === "error") throw new Error("assembly-job-error");
@@ -112,11 +145,11 @@ async function assemblyAttempt(key, wavBuffer) {
   throw new Error("assembly-timeout");
 }
 
-async function transcribeAssembly(keys, wavBuffer) {
+async function transcribeAssembly(keys, wavBuffer, options = {}) {
   let lastStatus = 0;
   for (let i = 0; i < keys.length; i++) {
     try {
-      return await assemblyAttempt(keys[i], wavBuffer);
+      return await assemblyAttempt(keys[i], wavBuffer, options);
     } catch (err) {
       console.error("AssemblyAI transcribe failed on key index", i, "status", err.status || 0);
       lastStatus = err.status || 0;
@@ -155,11 +188,19 @@ export default async function handler(req, res) {
     });
   }
 
+  const timestamps = body.timestamps === true;
+  const language = typeof body.language === "string" && /^[a-z]{2,3}$/.test(body.language)
+    ? body.language
+    : "";
   const wavBuffer = Buffer.from(audio.data, "base64");
   if (groqKeys.length) {
     try {
-      const transcript = await transcribeGroq(groqKeys, wavBuffer);
-      return sendJson(res, 200, { transcript, provider: "groq" });
+      const { transcript, words } = await transcribeGroq(groqKeys, wavBuffer, { timestamps, language });
+      // When alignment was requested but Groq returned no word times,
+      // still try AssemblyAI below if it is configured.
+      if (!timestamps || words.length || !assemblyKeys.length) {
+        return sendJson(res, 200, { transcript, provider: "groq", ...(timestamps ? { words } : {}) });
+      }
     } catch {
       if (!assemblyKeys.length) {
         return sendJson(res, 502, {
@@ -171,8 +212,8 @@ export default async function handler(req, res) {
     }
   }
   try {
-    const transcript = await transcribeAssembly(assemblyKeys, wavBuffer);
-    return sendJson(res, 200, { transcript, provider: "assemblyai" });
+    const { transcript, words } = await transcribeAssembly(assemblyKeys, wavBuffer, { language });
+    return sendJson(res, 200, { transcript, provider: "assemblyai", ...(timestamps ? { words } : {}) });
   } catch {
     return sendJson(res, 502, {
       error: "အသံကို စာသားပြောင်းလို့ မရခဲ့ပါဘူး။",

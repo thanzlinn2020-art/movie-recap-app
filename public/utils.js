@@ -100,12 +100,280 @@ export function cueTimeline(text, durationSec) {
 }
 
 export function buildSrt(text, durationSec) {
-  const timeline = cueTimeline(text, durationSec);
-  if (!timeline.length) return "";
-  return timeline
+  return buildSrtFromCues(cueTimeline(text, durationSec));
+}
+
+/** Build an SRT document from an explicit cue list [{start, end, text}]. */
+export function buildSrtFromCues(cues) {
+  if (!Array.isArray(cues) || !cues.length) return "";
+  return cues
     .map((cue, i) =>
       `${i + 1}\n${formatSrtTime(cue.start)} --> ${formatSrtTime(cue.end)}\n${cue.text}\n`)
     .join("\n");
+}
+
+/**
+ * Cue timeline anchored to real TTS chunk boundaries.
+ * `chunks` is [{ text, duration }] in narration-file time: each chunk's cues
+ * are distributed proportionally WITHIN that chunk only, and the chunk's
+ * last cue ends exactly where the chunk's audio ends. Drift therefore can
+ * never accumulate past one chunk, unlike whole-narration proportionality.
+ */
+export function cueTimelineFromChunks(chunks) {
+  if (!Array.isArray(chunks) || !chunks.length) return [];
+  const cues = [];
+  let chunkStart = 0;
+  for (const chunk of chunks) {
+    const text = String(chunk?.text || "").trim();
+    let duration = Number(chunk?.duration);
+    if (!Number.isFinite(duration) || duration <= 0) {
+      duration = estimateNarrationSeconds(text);
+    }
+    if (text && duration > 0) {
+      for (const cue of cueTimeline(text, duration)) {
+        cues.push({
+          start: chunkStart + cue.start,
+          end: chunkStart + cue.end,
+          text: cue.text,
+        });
+      }
+    }
+    chunkStart += Math.max(0, duration || 0);
+  }
+  return cues;
+}
+
+/**
+ * Map cues from narration-file time to the effective playback timeline.
+ * When the slider speed differs from the speed baked into the file, audio
+ * plays at appliedRate = slider/baked, so a file time t is heard at
+ * t * baked/slider. `factor` is that baked/slider ratio (1 = no change).
+ */
+export function scaleCues(cues, factor) {
+  const f = Number.isFinite(factor) && factor > 0 ? factor : 1;
+  if (!Array.isArray(cues)) return [];
+  if (f === 1) return cues.map((c) => ({ ...c }));
+  return cues.map((c) => ({ start: c.start * f, end: c.end * f, text: c.text }));
+}
+
+/**
+ * Shift every cue by `offsetSec` (manual fine-tune, −2..+2 s).
+ * Starts clamp at 0; every cue keeps a positive duration and cues stay
+ * sorted without overlaps.
+ */
+export function applyCueOffset(cues, offsetSec) {
+  const offset = clamp(Number(offsetSec) || 0, -2, 2);
+  if (!Array.isArray(cues) || !cues.length) return [];
+  const shifted = cues.map((c) => ({
+    start: Math.max(0, c.start + offset),
+    end: Math.max(0, c.end + offset),
+    text: c.text,
+  }));
+  for (let i = 0; i < shifted.length; i++) {
+    if (shifted[i].end <= shifted[i].start) {
+      shifted[i].end = shifted[i].start + 0.1;
+    }
+    if (i > 0 && shifted[i].start < shifted[i - 1].end) {
+      // A negative offset squeezed early cues against 0 — keep order.
+      shifted[i].start = shifted[i - 1].end;
+      if (shifted[i].end <= shifted[i].start) {
+        shifted[i].end = shifted[i].start + 0.1;
+      }
+    }
+  }
+  return shifted;
+}
+
+/**
+ * Normalize text for alignment matching: keep letters, numbers and combining
+ * marks (Burmese vowel signs are marks), drop spaces/punctuation/symbols,
+ * lowercase Latin. Returns an array of code points.
+ */
+export function normalizeAlignChars(text) {
+  return [...String(text || "").toLowerCase().replace(/[^\p{L}\p{N}\p{M}]/gu, "")];
+}
+
+const ALIGN_LOOKAHEAD = 60;
+
+/**
+ * Align script cues to transcribed word timestamps.
+ * `words` is [{ text, start, end }] in seconds (narration-file time).
+ * The script's normalized character stream is matched sequentially against
+ * the transcript's; each cue takes the time span of its matched characters.
+ * Returns { cues, matchRatio } or null when the transcript matches too
+ * little of the script (e.g. garbled/romanized Burmese) to trust — callers
+ * must then fall back to chunk/proportional timing.
+ */
+export function alignCuesToWords(script, words, options = {}) {
+  const minMatchRatio = options.minMatchRatio ?? 0.4;
+  const duration = Number(options.duration) || 0;
+  const cueTexts = splitCues(script);
+  if (!cueTexts.length || !Array.isArray(words) || !words.length) return null;
+
+  // Script char stream, remembering which cue each char belongs to.
+  const scriptChars = [];
+  const scriptCue = [];
+  cueTexts.forEach((text, cueIndex) => {
+    for (const ch of normalizeAlignChars(text)) {
+      scriptChars.push(ch);
+      scriptCue.push(cueIndex);
+    }
+  });
+  if (!scriptChars.length) return null;
+
+  // Transcript char stream with an interpolated time per character.
+  const sortedWords = words
+    .filter((w) => w && Number.isFinite(w.start) && Number.isFinite(w.end))
+    .slice()
+    .sort((a, b) => a.start - b.start);
+  const heardChars = [];
+  const heardStart = [];
+  const heardEnd = [];
+  for (const word of sortedWords) {
+    const chars = normalizeAlignChars(word.text);
+    if (!chars.length) continue;
+    const span = Math.max(0, word.end - word.start);
+    chars.forEach((ch, i) => {
+      heardChars.push(ch);
+      heardStart.push(word.start + (span * i) / chars.length);
+      heardEnd.push(word.start + (span * (i + 1)) / chars.length);
+    });
+  }
+  if (!heardChars.length) return null;
+
+  // Longest-common-subsequence alignment of the two char streams.
+  // Greedy matching derails when a whole sentence is misheard (it finds a
+  // stray matching char far ahead); LCS keeps the best global alignment.
+  // Full DP is fine for a part's narration (~2–3k chars); beyond the cap
+  // we fall back to bounded-lookahead sequential matching.
+  const matchedAt = new Array(scriptChars.length).fill(-1);
+  let matched = 0;
+  const n = scriptChars.length;
+  const m = heardChars.length;
+  if ((n + 1) * (m + 1) <= 12_000_000) {
+    const dp = new Uint16Array((n + 1) * (m + 1));
+    for (let a = 1; a <= n; a++) {
+      const row = a * (m + 1);
+      const prev = (a - 1) * (m + 1);
+      const sc = scriptChars[a - 1];
+      for (let b = 1; b <= m; b++) {
+        dp[row + b] = sc === heardChars[b - 1]
+          ? dp[prev + b - 1] + 1
+          : Math.max(dp[prev + b], dp[row + b - 1]);
+      }
+    }
+    let a = n;
+    let b = m;
+    while (a > 0 && b > 0) {
+      if (
+        scriptChars[a - 1] === heardChars[b - 1] &&
+        dp[a * (m + 1) + b] === dp[(a - 1) * (m + 1) + b - 1] + 1
+      ) {
+        matchedAt[a - 1] = b - 1;
+        matched++;
+        a--;
+        b--;
+      } else if (dp[(a - 1) * (m + 1) + b] >= dp[a * (m + 1) + b - 1]) {
+        a--;
+      } else {
+        b--;
+      }
+    }
+  } else {
+    let i = 0;
+    let j = 0;
+    while (i < n && j < m) {
+      if (scriptChars[i] === heardChars[j]) {
+        matchedAt[i] = j;
+        matched++;
+        i++;
+        j++;
+        continue;
+      }
+      let skipHeard = -1;
+      for (let k = 1; k <= ALIGN_LOOKAHEAD && j + k < m; k++) {
+        if (heardChars[j + k] === scriptChars[i]) { skipHeard = k; break; }
+      }
+      let skipScript = -1;
+      for (let k = 1; k <= ALIGN_LOOKAHEAD && i + k < n; k++) {
+        if (scriptChars[i + k] === heardChars[j]) { skipScript = k; break; }
+      }
+      if (skipHeard === -1 && skipScript === -1) {
+        i++;
+        j++;
+      } else if (skipScript === -1 || (skipHeard !== -1 && skipHeard <= skipScript)) {
+        j += skipHeard;
+      } else {
+        i += skipScript;
+      }
+    }
+  }
+  const matchRatio = matched / scriptChars.length;
+  if (matchRatio < minMatchRatio) return null;
+
+  // Raw span per cue from its matched characters.
+  const raw = cueTexts.map(() => null);
+  for (let s = 0; s < scriptChars.length; s++) {
+    const h = matchedAt[s];
+    if (h < 0) continue;
+    const cueIndex = scriptCue[s];
+    if (!raw[cueIndex]) {
+      raw[cueIndex] = { start: heardStart[h], end: heardEnd[h] };
+    } else {
+      raw[cueIndex].end = Math.max(raw[cueIndex].end, heardEnd[h]);
+    }
+  }
+
+  // Fill unmatched cues by interpolation between matched neighbours.
+  const total = duration > 0
+    ? duration
+    : Math.max(...sortedWords.map((w) => w.end), 0);
+  const cues = cueTexts.map((text, cueIndex) => ({ text, start: null, end: null }));
+  let prevEnd = 0;
+  for (let c = 0; c < cues.length; c++) {
+    if (raw[c]) {
+      cues[c].start = Math.max(prevEnd, raw[c].start);
+      cues[c].end = Math.max(cues[c].start, raw[c].end);
+      prevEnd = cues[c].end;
+    }
+  }
+  // Leading unmatched cues share the time before the first matched cue.
+  const firstMatched = raw.findIndex(Boolean);
+  if (firstMatched > 0) {
+    const boundary = cues[firstMatched].start;
+    for (let c = 0; c < firstMatched; c++) {
+      cues[c].start = (boundary * c) / firstMatched;
+      cues[c].end = (boundary * (c + 1)) / firstMatched;
+    }
+  }
+  // Interior/trailing unmatched cues share the gap to the next matched cue
+  // (or to the end of the narration).
+  for (let c = 0; c < cues.length; c++) {
+    if (cues[c].start !== null) continue;
+    let next = c;
+    while (next < cues.length && cues[next].start === null) next++;
+    const gapStart = c > 0 ? cues[c - 1].end : 0;
+    const gapEnd = next < cues.length ? cues[next].start : Math.max(total, gapStart);
+    const count = next - c;
+    for (let k = 0; k < count; k++) {
+      cues[c + k].start = gapStart + ((gapEnd - gapStart) * k) / count;
+      cues[c + k].end = gapStart + ((gapEnd - gapStart) * (k + 1)) / count;
+    }
+    c = next - 1;
+  }
+
+  // Enforce sorted, non-overlapping cues with a minimum on-screen time
+  // (capped by the next cue's start when cues are dense).
+  for (let c = 0; c < cues.length; c++) {
+    if (c > 0 && cues[c].start < cues[c - 1].end) cues[c].start = cues[c - 1].end;
+    const nextStart = c + 1 < cues.length ? cues[c + 1].start : Infinity;
+    cues[c].end = Math.min(
+      Math.max(cues[c].end, cues[c].start + 0.8),
+      Math.max(cues[c].start + 0.1, nextStart),
+    );
+    if (total > 0) cues[c].end = Math.min(cues[c].end, Math.max(total, cues[c].start + 0.1));
+  }
+  return { cues, matchRatio };
 }
 
 /** Rough narration duration estimate from script length (seconds). */

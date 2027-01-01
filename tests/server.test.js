@@ -212,3 +212,104 @@ test("thumbnail handler returns AI image on success", async () => {
     else process.env.GEMINI_API_KEY = oldKey;
   }
 });
+
+import transcribeHandler from "../api/transcribe.js";
+
+test("transcribe handler returns word timestamps when requested (Groq)", async () => {
+  const oldFetch = globalThis.fetch;
+  const oldGroq = process.env.GROQ_API_KEY;
+  const oldAssembly = process.env.ASSEMBLYAI_API_KEY;
+  process.env.GROQ_API_KEY = "test-groq-key";
+  delete process.env.ASSEMBLYAI_API_KEY;
+  let seenForm = null;
+  globalThis.fetch = async (url, opts) => {
+    seenForm = opts.body;
+    return {
+      ok: true, status: 200,
+      json: async () => ({
+        text: "သူက အိမ်ထဲ",
+        words: [
+          { word: "သူက", start: 0.5, end: 1.0 },
+          { word: "အိမ်ထဲ", start: 1.0, end: 1.6 },
+        ],
+      }),
+    };
+  };
+  try {
+    const res = mockRes();
+    await transcribeHandler({
+      method: "POST",
+      body: {
+        consent: true, timestamps: true, language: "my",
+        audio: { mimeType: "audio/wav", data: "UklGRg==" },
+      },
+    }, res);
+    assert.equal(res.statusCode, 200);
+    const data = JSON.parse(res.body);
+    assert.equal(data.provider, "groq");
+    assert.deepEqual(data.words, [
+      { text: "သူက", start: 0.5, end: 1.0 },
+      { text: "အိမ်ထဲ", start: 1.0, end: 1.6 },
+    ]);
+    assert.equal(seenForm.get("response_format"), "verbose_json");
+    assert.equal(seenForm.get("language"), "my");
+    assert.deepEqual(seenForm.getAll("timestamp_granularities[]"), ["word", "segment"]);
+  } finally {
+    globalThis.fetch = oldFetch;
+    if (oldGroq === undefined) delete process.env.GROQ_API_KEY;
+    else process.env.GROQ_API_KEY = oldGroq;
+    if (oldAssembly !== undefined) process.env.ASSEMBLYAI_API_KEY = oldAssembly;
+  }
+});
+
+test("transcribe handler converts AssemblyAI millisecond word times", async () => {
+  const oldFetch = globalThis.fetch;
+  const oldGroq = process.env.GROQ_API_KEY;
+  const oldAssembly = process.env.ASSEMBLYAI_API_KEY;
+  delete process.env.GROQ_API_KEY;
+  process.env.ASSEMBLYAI_API_KEY = "test-assembly-key";
+  globalThis.fetch = async (url, opts) => {
+    const u = String(url);
+    if (u.endsWith("/upload")) {
+      return { ok: true, status: 200, json: async () => ({ upload_url: "https://example.com/a.wav" }) };
+    }
+    if (opts?.method === "POST") {
+      const body = JSON.parse(opts.body);
+      assert.equal(body.language_code, "my");
+      return { ok: true, status: 200, json: async () => ({ id: "job1" }) };
+    }
+    return {
+      ok: true, status: 200,
+      json: async () => ({
+        status: "completed",
+        text: "သူက အိမ်ထဲ",
+        words: [
+          { text: "သူက", start: 500, end: 1000 },
+          { text: "အိမ်ထဲ", start: 1000, end: 1600 },
+        ],
+      }),
+    };
+  };
+  try {
+    const res = mockRes();
+    await transcribeHandler({
+      method: "POST",
+      body: {
+        consent: true, timestamps: true, language: "my",
+        audio: { mimeType: "audio/wav", data: "UklGRg==" },
+      },
+    }, res);
+    assert.equal(res.statusCode, 200);
+    const data = JSON.parse(res.body);
+    assert.equal(data.provider, "assemblyai");
+    assert.deepEqual(data.words, [
+      { text: "သူက", start: 0.5, end: 1.0 },
+      { text: "အိမ်ထဲ", start: 1.0, end: 1.6 },
+    ]);
+  } finally {
+    globalThis.fetch = oldFetch;
+    if (oldGroq !== undefined) process.env.GROQ_API_KEY = oldGroq;
+    if (oldAssembly === undefined) delete process.env.ASSEMBLYAI_API_KEY;
+    else process.env.ASSEMBLYAI_API_KEY = oldAssembly;
+  }
+});
