@@ -119,17 +119,24 @@ export default async function handler(req, res) {
     });
   }
 
+  const primaryModel = process.env.GEMINI_MODEL || "gemini-3.6-flash";
+  const fallbackModels = process.env.GEMINI_FALLBACK_MODELS
+    ? process.env.GEMINI_FALLBACK_MODELS.split(",").map((m) => m.trim()).filter(Boolean)
+    : ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"];
   try {
-    const data = await callGemini({
-      model: process.env.GEMINI_MODEL || "gemini-3.6-flash",
-      store: false,
-      input: [{ type: "user_input", content }],
-    });
+    const data = await callGemini(
+      {
+        model: primaryModel,
+        store: false,
+        input: [{ type: "user_input", content }],
+      },
+      { models: [primaryModel, ...fallbackModels] },
+    );
     const script = extractText(data);
     if (!script) {
       return sendError(res, 502, "AI က စာသား မထုတ်ပေးနိုင်ခဲ့ပါဘူး။ ထပ်စမ်းကြည့်ပါ။");
     }
-    return sendJson(res, 200, { script });
+    return sendJson(res, 200, { script, modelUsed: data.__modelUsed || primaryModel });
   } catch (err) {
     if (err.code === "MISSING_KEY") return sendError(res, 500, MISSING_KEY_MESSAGE);
     return sendError(res, 502, UPSTREAM_MESSAGE);

@@ -165,7 +165,7 @@ Google ရဲ့ စည်းကမ်းကို လိုက်နာပါ �
 
 - Key တွေကို code ထဲ၊ GitHub ပေါ်၊ website UI ထဲ၊ chat ထဲ **ဘယ်တော့မှ မထည့်ပါနဲ့၊ ဘယ်သူ့ကိုမှ မပေးပါနဲ့။** Vercel Environment Variables ထဲမှာပဲ ထည့်ပါ။
 - `.env.example` ဖိုင်က နမူနာပြဖို့ပဲ ဖြစ်ပြီး တကယ့် key ရေးဖို့ မဟုတ်ပါဘူး။
-- လိုချင်ရင် model နာမည်တွေ ပြောင်းနိုင်ပါတယ် — `GEMINI_MODEL` (ပုံသေ `gemini-3.6-flash`) နဲ့
+- လိုချင်ရင် model နာမည်တွေ ပြောင်းနိုင်ပါတယ် — `GEMINI_MODEL` (ပုံသေ `gemini-3.6-flash`၊ model က 503/timeout ဖြစ်ရင် `gemini-3.8-flash` → `gemini-3.5-flash-lite` → `gemini-3.1-flash-lite` ကို အလိုအလျောက် ပြောင်းသုံးပါတယ်) နဲ့
   `GEMINI_TTS_MODEL` (ပုံသေ `gemini-3.8-flash-tts`) ကို Environment Variables မှာ ထပ်ထည့်နိုင်ပါတယ်။
 
 ## ဖုန်းနဲ့ စမ်းနည်း

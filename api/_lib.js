@@ -89,40 +89,65 @@ export function getAssemblyKeys(env = process.env) {
 
 let callCounter = 0;
 
-export async function callGemini(payload) {
+export async function callGemini(payload, options = {}) {
   const keys = getGeminiKeys();
   if (!keys.length) {
     const err = new Error("missing-key");
     err.code = "MISSING_KEY";
     throw err;
   }
+  // Model fallback chain: a 503 usually means that model is overloaded, so
+  // another key on the same model rarely helps — move to the next model.
+  // 429/403 are key/project problems, so rotate keys within the model.
+  const models = [...new Set(
+    (options.models?.length ? options.models : [payload.model]).filter(Boolean),
+  )];
+  const deadline = Date.now() + (options.deadlineMs || 50000);
+  const perAttemptMs = options.perAttemptMs || 20000;
   // Rotate the starting key per call so load spreads across keys.
   const start = callCounter++ % keys.length;
   let lastStatus = 0;
-  for (let attempt = 0; attempt < keys.length; attempt++) {
-    const index = (start + attempt) % keys.length;
-    let response;
-    try {
-      response = await fetch(GEMINI_URL, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": keys[index],
-        },
-        body: JSON.stringify(payload),
-      });
-    } catch {
-      // Network failure: treat like a 5xx and try the next key.
-      console.error("Gemini request network error on key index", index);
-      lastStatus = 0;
-      continue;
+  outer:
+  for (const model of models) {
+    for (let attempt = 0; attempt < keys.length; attempt++) {
+      const remaining = deadline - Date.now();
+      if (remaining < 3000) break outer;
+      const index = (start + attempt) % keys.length;
+      let response;
+      try {
+        response = await fetch(GEMINI_URL, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": keys[index],
+          },
+          body: JSON.stringify({ ...payload, model }),
+          signal: AbortSignal.timeout(Math.min(perAttemptMs, remaining)),
+        });
+      } catch (fetchErr) {
+        // Timeout/network: this model is too slow or unreachable; try next.
+        console.error(
+          "Gemini request", fetchErr?.name === "TimeoutError" ? "timed out" : "network error",
+          "model", model, "key index", index,
+        );
+        lastStatus = 0;
+        break;
+      }
+      if (response.ok) {
+        const data = await response.json();
+        data.__modelUsed = model;
+        return data;
+      }
+      // Log only status/model/key index; never the key or user content.
+      console.error(
+        "Gemini request failed with status", response.status,
+        "model", model, "key index", index,
+      );
+      lastStatus = response.status;
+      if (response.status === 429 || response.status === 403) continue; // next key
+      if (response.status >= 500 || response.status === 404) break; // next model
+      break outer; // other 4xx: bad request, retrying won't fix it
     }
-    if (response.ok) return response.json();
-    // Log only the status and key index; never the key or user content.
-    console.error("Gemini request failed with status", response.status, "on key index", index);
-    lastStatus = response.status;
-    const retryable = response.status === 429 || response.status === 403 || response.status >= 500;
-    if (!retryable) break; // other 4xx: bad request, another key won't fix it
   }
   const err = new Error("upstream");
   err.code = "UPSTREAM";
