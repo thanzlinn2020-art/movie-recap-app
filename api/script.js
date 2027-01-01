@@ -1,0 +1,101 @@
+import {
+  sendJson, sendError, readJsonBody, base64DecodedSize, isValidBase64,
+  callGemini, extractText, MISSING_KEY_MESSAGE, UPSTREAM_MESSAGE,
+} from "./_lib.js";
+
+const MAX_FRAMES = 8;
+const MAX_TOTAL_DECODED = 3 * 1024 * 1024; // stay safely under Vercel's 4.5 MB cap
+const FRAME_MIME = new Set(["image/jpeg", "image/png", "image/webp"]);
+const AUDIO_MIME = new Set(["audio/wav", "audio/x-wav", "audio/mpeg", "audio/mp4", "audio/ogg"]);
+
+const PROMPTS = {
+  translate: [
+    "You are a professional subtitle translator.",
+    "The input contains still frames from a short video clip and, when available, its audio track.",
+    "Translate ONLY the spoken dialogue you can actually hear in the audio into natural, fluent Burmese (Myanmar Unicode).",
+    "Do NOT summarize. Do NOT add narration, explanations, speaker labels, or any plot detail that is not spoken.",
+    "If a short part is genuinely inaudible, write [မကြားရပါ] sparingly in its place.",
+    "If there is no audible speech at all, output exactly: [စကားပြောသံ မပါပါ]",
+    "Output ONLY the Burmese translation text, split into short lines. No markdown, no headings, no quotation marks around the whole text.",
+  ].join("\n"),
+  summary: [
+    "You are a Burmese movie-recap narrator writing a short voiceover script.",
+    "The input contains still frames from a short video clip and, when available, its audio track.",
+    "Write a short, engaging Burmese narration (Myanmar Unicode) based ONLY on what can be seen in the frames or heard in the audio.",
+    "Do NOT invent plot details, character names, places, motives, or events that are not observable. If something is unclear, describe only what is visible.",
+    "Keep it brief enough to read aloud within the clip length, in short lines suitable for subtitles.",
+    "Output ONLY the Burmese narration text. No markdown, no headings, no explanations.",
+  ].join("\n"),
+};
+
+export default async function handler(req, res) {
+  if (req.method !== "POST") {
+    return sendError(res, 405, "ဒီနည်းလမ်းကို သုံးလို့မရပါဘူး။");
+  }
+  const body = await readJsonBody(req);
+  if (!body) return sendError(res, 400, "ပို့လိုက်တဲ့ အချက်အလက် ပုံစံမမှန်ပါဘူး။ ထပ်စမ်းကြည့်ပါ။");
+
+  if (body.consent !== true) {
+    return sendError(res, 400, "AI ဆီ မပို့ခင် ခွင့်ပြုချက်ကို အရင် အမှန်ခြစ်ပေးပါ။");
+  }
+  const mode = body.mode;
+  if (mode !== "translate" && mode !== "summary") {
+    return sendError(res, 400, "စာသားထုတ်မယ့် ပုံစံကို ရွေးပေးပါ။");
+  }
+  const frames = Array.isArray(body.frames) ? body.frames : [];
+  if (frames.length > MAX_FRAMES) {
+    return sendError(res, 400, "ပုံက အများဆုံး ၈ ပုံပဲ ပို့လို့ရပါတယ်။");
+  }
+  let totalDecoded = 0;
+  for (const frame of frames) {
+    if (!frame || !FRAME_MIME.has(frame.mimeType) || !isValidBase64(frame.data)) {
+      return sendError(res, 400, "ပုံဖိုင်ပုံစံ မမှန်ပါဘူး။ ထပ်စမ်းကြည့်ပါ။");
+    }
+    totalDecoded += base64DecodedSize(frame.data);
+  }
+  let audio = null;
+  if (body.audio != null) {
+    if (!AUDIO_MIME.has(body.audio.mimeType) || !isValidBase64(body.audio.data)) {
+      return sendError(res, 400, "အသံဖိုင်ပုံစံ မမှန်ပါဘူး။ ထပ်စမ်းကြည့်ပါ။");
+    }
+    audio = body.audio;
+    totalDecoded += base64DecodedSize(audio.data);
+  }
+  if (!frames.length && !audio) {
+    return sendError(res, 400, "AI ဆီ ပို့ဖို့ ပုံ ဒါမှမဟုတ် အသံ တစ်ခုခု လိုပါတယ်။");
+  }
+  if (totalDecoded > MAX_TOTAL_DECODED) {
+    return sendError(res, 413, "ပို့မယ့် အချက်အလက် ကြီးလွန်းပါတယ်။ ပိုတိုတဲ့ ဗီဒီယိုနဲ့ ထပ်စမ်းကြည့်ပါ။");
+  }
+  if (!process.env.GEMINI_API_KEY) {
+    return sendError(res, 500, MISSING_KEY_MESSAGE);
+  }
+
+  const content = [{ type: "text", text: PROMPTS[mode] }];
+  for (const frame of frames) {
+    content.push({ type: "image", data: frame.data, mime_type: frame.mimeType });
+  }
+  if (audio) {
+    content.push({
+      type: "audio",
+      data: audio.data,
+      mime_type: audio.mimeType === "audio/x-wav" ? "audio/wav" : audio.mimeType,
+    });
+  }
+
+  try {
+    const data = await callGemini({
+      model: process.env.GEMINI_MODEL || "gemini-3.6-flash",
+      store: false,
+      input: [{ type: "user_input", content }],
+    });
+    const script = extractText(data);
+    if (!script) {
+      return sendError(res, 502, "AI က စာသား မထုတ်ပေးနိုင်ခဲ့ပါဘူး။ ထပ်စမ်းကြည့်ပါ။");
+    }
+    return sendJson(res, 200, { script });
+  } catch (err) {
+    if (err.code === "MISSING_KEY") return sendError(res, 500, MISSING_KEY_MESSAGE);
+    return sendError(res, 502, UPSTREAM_MESSAGE);
+  }
+}

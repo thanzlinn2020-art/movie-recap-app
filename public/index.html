@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="my">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b3d2e">
+<title>Movie Recap Studio — မြန်မာ ဇာတ်လမ်းပြော ဗီဒီယို ဖန်တီးရာ</title>
+<meta name="description" content="ဖုန်းပေါ်ကနေ မြန်မာ movie recap ဗီဒီယို ဖန်တီးနိုင်တဲ့ app">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Myanmar:wght@400;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<header class="app-header">
+  <h1>Movie Recap Studio</h1>
+  <p class="subtitle">မြန်မာ ဇာတ်လမ်းပြော ဗီဒီယို ဖန်တီးရာ</p>
+</header>
+
+<nav class="steps" aria-label="လုပ်ငန်းစဉ် အဆင့်များ">
+  <ol id="stepIndicator">
+    <li><button type="button" data-goto="1" aria-current="step"><span class="step-num">၁</span>ဗီဒီယိုရွေးမယ်</button></li>
+    <li><button type="button" data-goto="2"><span class="step-num">၂</span>စာသားပြင်မယ်</button></li>
+    <li><button type="button" data-goto="3"><span class="step-num">၃</span>အသံထုတ်မယ်</button></li>
+    <li><button type="button" data-goto="4"><span class="step-num">၄</span>ဗီဒီယိုသိမ်းမယ်</button></li>
+  </ol>
+</nav>
+
+<div id="status" class="status" role="status" aria-live="polite" hidden></div>
+
+<main>
+  <!-- အဆင့် ၁ -->
+  <section id="step1" class="panel" aria-labelledby="step1Title">
+    <h2 id="step1Title">ဗီဒီယိုရွေးမယ်</h2>
+    <div class="notice">
+      <p><strong>ရွေးနိုင်တဲ့ ဗီဒီယို ကန့်သတ်ချက်</strong></p>
+      <ul>
+        <li>MP4 ဖိုင်ပဲ ရပါတယ်</li>
+        <li>ကြာချိန် အများဆုံး ၆၀ စက္ကန့်</li>
+        <li>ဖိုင်အရွယ် အများဆုံး 50 MB</li>
+      </ul>
+      <p class="privacy">မူရင်းဗီဒီယိုက ကိုကို့ဖုန်းပေါ်မှာပဲ ရှိနေပြီး ဆာဗာဆီ မတင်ပါဘူး။ AI သုံးမယ်ဆိုမှ ပုံအနည်းငယ်နဲ့ အသံပဲ ပို့မှာပါ။</p>
+    </div>
+
+    <label class="file-btn" for="videoInput">ဖုန်း gallery ကနေ ဗီဒီယို ရွေးမယ်</label>
+    <input id="videoInput" type="file" accept="video/mp4,.mp4" hidden>
+
+    <div id="videoPreviewWrap" hidden>
+      <video id="videoPreview" controls playsinline preload="metadata"></video>
+      <p id="videoInfo" class="info"></p>
+      <button type="button" id="removeVideoBtn" class="btn btn-ghost">ဗီဒီယို ဖြုတ်မယ် / အသစ်လဲမယ်</button>
+    </div>
+
+    <label class="field-label" for="ownScript">ကိုယ်ပိုင်စာသား ရှိရင် ဒီမှာ ရေးပါ <span class="optional">(မရေးလည်း ရပါတယ်)</span></label>
+    <textarea id="ownScript" rows="4" placeholder="ဗီဒီယိုမှာ စကားပြောသံ မပါရင် ကိုယ်ပြောချင်တဲ့ စာသားကို ဒီမှာ ရေးထားနိုင်ပါတယ်"></textarea>
+
+    <div class="nav-row">
+      <span></span>
+      <button type="button" id="toStep2Btn" class="btn btn-primary" disabled>ရှေ့ဆက်မယ် →</button>
+    </div>
+  </section>
+
+  <!-- အဆင့် ၂ -->
+  <section id="step2" class="panel" aria-labelledby="step2Title" hidden>
+    <h2 id="step2Title">စာသားပြင်မယ်</h2>
+
+    <fieldset class="mode-group">
+      <legend>AI စာသားထုတ်မယ့် ပုံစံ ရွေးပါ</legend>
+      <label class="mode-card">
+        <input type="radio" name="scriptMode" value="translate" checked>
+        <span class="mode-name">ဘာသာပြန်</span>
+        <span class="mode-desc">ဗီဒီယိုထဲက စကားပြောသံကို အကျဉ်းမချုပ်ဘဲ သဘာဝကျတဲ့ မြန်မာဘာသာသို့ ပြန်ပေးပါတယ်</span>
+      </label>
+      <label class="mode-card">
+        <input type="radio" name="scriptMode" value="summary">
+        <span class="mode-name">ဇာတ်လမ်းအကျဉ်းချုပ်</span>
+        <span class="mode-desc">မြင်ရ ကြားရတာကိုပဲ အခြေခံပြီး တိုတိုရှင်းရှင်း မြန်မာ ဇာတ်လမ်းပြော စာသား ရေးပေးပါတယ်။ မမြင်ရတဲ့ အကြောင်းအရာကို ဖန်တီးမရေးပါဘူး</span>
+      </label>
+    </fieldset>
+
+    <div class="notice">
+      <p><strong>AI ဆီ ပို့ခင် သိထားရမယ့်အချက်</strong></p>
+      <p>မူရင်းဗီဒီယိုအပြည့်အစုံကို မပို့ပါဘူး။ ဗီဒီယိုထဲက ပုံ အများဆုံး ၈ ပုံနဲ့ ထုတ်ယူထားတဲ့ အသံဖိုင်ကိုပဲ ဒီ website ရဲ့ ဆာဗာကတစ်ဆင့် Gemini AI ဆီ ပို့မှာပါ။ ဆာဗာမှာ ဘာမှ သိမ်းမထားပါဘူး။</p>
+      <p>Gemini ရဲ့ free quota ထဲက ကုန်နိုင်ပြီး Google billing ဖွင့်ထားရင် ကုန်ကျစရိတ် ရှိနိုင်ပါတယ်။ API key ကို browser ထဲ ထည့်စရာ မလိုပါဘူး။</p>
+      <label class="check-row">
+        <input type="checkbox" id="scriptConsent">
+        <span>နားလည်ပါတယ်၊ ပုံနဲ့ အသံကို Gemini AI ဆီ ပို့ခွင့်ပြုပါတယ်</span>
+      </label>
+    </div>
+
+    <button type="button" id="generateScriptBtn" class="btn btn-primary btn-block" disabled>AI နဲ့ စာသားထုတ်မယ်</button>
+    <button type="button" id="useOwnScriptBtn" class="btn btn-ghost btn-block">ကိုယ်ပိုင်စာသားကို သုံးမယ် (AI မသုံးပါ)</button>
+
+    <label class="field-label" for="scriptText">စာသား — စိတ်ကြိုက် ပြင်နိုင်ပါတယ်</label>
+    <textarea id="scriptText" rows="8" placeholder="AI ထုတ်ပေးတဲ့ စာသား ဒီမှာ ပေါ်လာပါမယ်။ ကိုယ်တိုင်လည်း ရေးနိုင်ပါတယ်"></textarea>
+    <div class="row-between">
+      <span id="scriptCount" class="info">စာလုံး ၀ လုံး</span>
+      <button type="button" id="copyScriptBtn" class="btn btn-small">စာသား ကူးမယ်</button>
+    </div>
+    <p class="info">အသံကို အလိုအလျောက် မထုတ်ပါဘူး။ စာသားကို အရင် စစ်ပြီးမှ နောက်အဆင့်မှာ ကိုယ်တိုင် နှိပ်ထုတ်ရမှာပါ။</p>
+
+    <div class="nav-row">
+      <button type="button" class="btn btn-ghost" data-back="1">← နောက်ပြန်</button>
+      <button type="button" id="toStep3Btn" class="btn btn-primary" disabled>ရှေ့ဆက်မယ် →</button>
+    </div>
+  </section>
+
+  <!-- အဆင့် ၃ -->
+  <section id="step3" class="panel" aria-labelledby="step3Title" hidden>
+    <h2 id="step3Title">အသံထုတ်မယ်</h2>
+
+    <label class="field-label" for="voiceSelect">AI အသံ ရွေးပါ</label>
+    <select id="voiceSelect">
+      <option value="Kore">Kore — ရှင်းလင်းတဲ့ အသံ</option>
+      <option value="Puck">Puck — လန်းဆန်းတဲ့ အသံ</option>
+      <option value="Aoede">Aoede — နူးညံ့တဲ့ အသံ</option>
+      <option value="Charon">Charon — နက်ရှိုင်းတဲ့ အသံ</option>
+    </select>
+
+    <div class="notice">
+      <p>စာသားကိုပဲ Gemini AI ဆီ ပို့ပြီး အသံထုတ်မှာပါ။ free quota ကုန်နိုင်ပြီး billing ဖွင့်ထားရင် ကုန်ကျစရိတ် ရှိနိုင်ပါတယ်။</p>
+      <label class="check-row">
+        <input type="checkbox" id="ttsConsent">
+        <span>နားလည်ပါတယ်၊ AI အသံ ထုတ်ခွင့်ပြုပါတယ်</span>
+      </label>
+    </div>
+
+    <button type="button" id="generateTtsBtn" class="btn btn-primary btn-block" disabled>AI အသံထုတ်မယ်</button>
+
+    <div class="divider"><span>ဒါမှမဟုတ်</span></div>
+
+    <label class="file-btn" for="narrationInput">ကိုယ်ပိုင်အသံဖိုင် တင်မယ် (အများဆုံး 25 MB)</label>
+    <input id="narrationInput" type="file" accept="audio/*" hidden>
+
+    <div id="narrationWrap" hidden>
+      <p id="narrationLabel" class="info"></p>
+      <audio id="narrationPlayer" controls preload="metadata"></audio>
+      <p id="narrationInfo" class="info"></p>
+      <button type="button" id="downloadNarrationBtn" class="btn btn-ghost btn-block">အသံဖိုင် ဒေါင်းလုဒ်လုပ်မယ်</button>
+    </div>
+
+    <h3>မြန်မာ စာတန်းထိုး (SRT)</h3>
+    <p class="info">စာသားကို အသံကြာချိန်နဲ့ ကိုက်အောင် ခွဲထားပါတယ်။ <strong>အချိန်ခန့်မှန်းချက် (အတိအကျမဟုတ်ပါ)</strong> — စာလုံးအရေအတွက်အပေါ် မူတည်ပြီး ခန့်မှန်းထားတာပါ။</p>
+    <button type="button" id="downloadSrtBtn" class="btn btn-ghost btn-block">SRT စာတန်းထိုး ဒေါင်းလုဒ်လုပ်မယ်</button>
+
+    <div class="nav-row">
+      <button type="button" class="btn btn-ghost" data-back="2">← နောက်ပြန်</button>
+      <button type="button" id="toStep4Btn" class="btn btn-primary">ရှေ့ဆက်မယ် →</button>
+    </div>
+  </section>
+
+  <!-- အဆင့် ၄ -->
+  <section id="step4" class="panel" aria-labelledby="step4Title" hidden>
+    <h2 id="step4Title">ဗီဒီယိုသိမ်းမယ်</h2>
+    <p class="info">ဗီဒီယို ပြင်ဆင်တာနဲ့ ထုတ်တာအားလုံး ဖုန်းပေါ်မှာပဲ လုပ်တာပါ။ ဆာဗာဆီ မတင်ပါဘူး။ ထုတ်နေချိန် ဖုန်း screen ကို ဖွင့်ထားပေးပါ။</p>
+
+    <div id="editStage" class="edit-stage">
+      <video id="editVideo" playsinline preload="metadata"></video>
+      <div id="blurOverlay" class="blur-overlay" aria-label="ဝေဝါးကွက် ဆွဲရန် နေရာ">
+        <div id="blurRect" class="blur-rect" hidden></div>
+      </div>
+    </div>
+    <div class="row-between">
+      <button type="button" id="playTrimBtn" class="btn btn-small">▶ ဖြတ်ထားတဲ့ အပိုင်း ကြည့်မယ်</button>
+      <span id="editInfo" class="info"></span>
+    </div>
+
+    <h3>ဖြတ်မယ့် အချိန်</h3>
+    <label class="field-label" for="trimStart">စမယ့် စက္ကန့် <span id="trimStartVal" class="info"></span></label>
+    <input id="trimStart" type="range" min="0" max="60" step="0.1" value="0">
+    <label class="field-label" for="trimEnd">ဆုံးမယ့် စက္ကန့် <span id="trimEndVal" class="info"></span></label>
+    <input id="trimEnd" type="range" min="0" max="60" step="0.1" value="60">
+    <p id="trimInfo" class="info"></p>
+
+    <label class="field-label" for="filterSelect">အရောင် ပုံစံ</label>
+    <select id="filterSelect">
+      <option value="original">မူရင်း</option>
+      <option value="warm">နွေးထွေးသော</option>
+      <option value="cinematic">ရုပ်ရှင်ဆန်သော</option>
+      <option value="bw">အဖြူအမည်း</option>
+    </select>
+
+    <h3>ဝေဝါးကွက်</h3>
+    <p class="info">မျက်နှာ ဒါမှမဟုတ် စာသားကို ဖုံးချင်ရင် ခလုတ်နှိပ်ပြီး ဗီဒီယိုပေါ်မှာ လက်ချောင်းနဲ့ ဆွဲပါ။</p>
+    <div class="row-between">
+      <button type="button" id="drawBlurBtn" class="btn btn-small" aria-pressed="false">ဝေဝါးကွက် ဆွဲမယ်</button>
+      <button type="button" id="clearBlurBtn" class="btn btn-small btn-ghost">ဝေဝါးကွက် ဖျက်မယ်</button>
+    </div>
+
+    <label class="field-label" for="originalVolume">မူရင်းအသံ အတိုးအကျယ် <span id="originalVolumeVal" class="info"></span></label>
+    <input id="originalVolume" type="range" min="0" max="100" step="1" value="20">
+    <label class="field-label" for="narrationVolume">ဇာတ်လမ်းပြောအသံ အတိုးအကျယ် <span id="narrationVolumeVal" class="info"></span></label>
+    <input id="narrationVolume" type="range" min="0" max="100" step="1" value="100">
+
+    <label class="check-row">
+      <input type="checkbox" id="burnSubtitles" checked>
+      <span>မြန်မာ စာတန်းထိုးကို ဗီဒီယိုထဲ ထည့်ရိုက်မယ်</span>
+    </label>
+
+    <button type="button" id="exportBtn" class="btn btn-primary btn-block">ဗီဒီယို ထုတ်မယ်</button>
+
+    <div id="exportProgressWrap" hidden>
+      <progress id="exportProgress" max="100" value="0" aria-label="ဗီဒီယို ထုတ်နေတဲ့ တိုးတက်မှု"></progress>
+      <p id="exportProgressText" class="info" aria-live="polite"></p>
+      <button type="button" id="cancelExportBtn" class="btn btn-ghost btn-block">ထုတ်နေတာ ရပ်မယ်</button>
+    </div>
+
+    <div id="resultWrap" hidden>
+      <h3>ပြီးပါပြီ</h3>
+      <video id="resultVideo" controls playsinline></video>
+      <p id="resultInfo" class="info"></p>
+      <button type="button" id="downloadVideoBtn" class="btn btn-primary btn-block">နောက်ဆုံး ဗီဒီယို ဒေါင်းလုဒ်လုပ်မယ်</button>
+      <button type="button" id="downloadNarrationBtn2" class="btn btn-ghost btn-block">အသံဖိုင် ဒေါင်းလုဒ်လုပ်မယ်</button>
+      <button type="button" id="downloadSrtBtn2" class="btn btn-ghost btn-block">SRT စာတန်းထိုး ဒေါင်းလုဒ်လုပ်မယ်</button>
+      <button type="button" id="retryExportBtn" class="btn btn-ghost btn-block">ဗီဒီယို ထပ်ထုတ်မယ်</button>
+    </div>
+
+    <div class="nav-row">
+      <button type="button" class="btn btn-ghost" data-back="3">← နောက်ပြန်</button>
+      <button type="button" id="restartBtn" class="btn btn-ghost">အသစ်စမယ်</button>
+    </div>
+  </section>
+</main>
+
+<footer class="app-footer">
+  <p>မူရင်းဗီဒီယိုက ဖုန်းပေါ်မှာပဲ ရှိပါတယ်။ AI သုံးချိန်မှသာ ပုံ၊ အသံ၊ စာသားကို Gemini ဆီ ပို့ပါတယ်။</p>
+</footer>
+
+<script type="module" src="/app.js"></script>
+</body>
+</html>
