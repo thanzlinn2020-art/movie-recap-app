@@ -894,3 +894,55 @@ export function speechBounds(samples, sampleRate) {
     end: Math.min(samples.length, (last + 1) * win) / sampleRate,
   };
 }
+
+/**
+ * Time-anchored script lines: "[0:07] text". The script generator stamps
+ * each line with when it should start so narration/subtitles land on the
+ * scene they describe instead of drifting across the whole segment.
+ * Returns [{ start, text }] or null when the script is not timed.
+ */
+export function parseTimedScript(text) {
+  const lines = String(text || "").split(/\n+/).map((l) => l.trim()).filter(Boolean);
+  if (lines.length < 2) return null;
+  const out = [];
+  for (const line of lines) {
+    const m = line.match(/^\[(\d{1,3}):([0-5]\d)(?:\.(\d))?\]\s*(.+)$/);
+    if (!m) return null;
+    const start = Number(m[1]) * 60 + Number(m[2]) + (m[3] ? Number(m[3]) / 10 : 0);
+    if (out.length && start <= out[out.length - 1].start) return null;
+    out.push({ start, text: m[4].trim() });
+  }
+  return out.length >= 2 ? out : null;
+}
+
+export function stripTimedScript(text) {
+  return String(text || "")
+    .replace(/^\s*\[\d{1,3}:[0-5]\d(?:\.\d)?\]\s*/gm, "")
+    .trim();
+}
+
+/**
+ * Cues for time-anchored narration segments [{ start, text, duration }]:
+ * each segment's cues live inside its own window (its measured speech
+ * duration, capped at the next segment's start), so a subtitle can never
+ * wander into a different scene.
+ */
+export function timedSegmentCues(segments) {
+  if (!Array.isArray(segments) || !segments.length) return [];
+  const cues = [];
+  segments.forEach((seg, i) => {
+    const start = Math.max(0, Number(seg?.start) || 0);
+    const nextStart = i + 1 < segments.length
+      ? Math.max(start, Number(segments[i + 1]?.start) || start)
+      : Infinity;
+    let duration = Number(seg?.duration);
+    if (!Number.isFinite(duration) || duration <= 0) {
+      duration = Number.isFinite(nextStart) ? nextStart - start : 4;
+    }
+    duration = Math.min(duration, Math.max(0.5, nextStart - start));
+    for (const cue of cueTimeline(String(seg?.text || ""), duration)) {
+      cues.push({ start: start + cue.start, end: start + cue.end, text: cue.text });
+    }
+  });
+  return cues;
+}

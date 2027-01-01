@@ -6,6 +6,7 @@ import {
   effectiveDuration, appliedPlaybackRate, autoFitSpeed, clampSubtitlePos,
   segmentCount, audioChunkRanges, splitSamples, frameCountForSegment, speechBounds,
   framesForChunk, snapSubtitlePos, fontFamilyFromFileName, isSupportedFontFile,
+  parseTimedScript, stripTimedScript, timedSegmentCues,
   createLatestToken, computeFraming, outputSizeForAspect,
   FRAMING_ASPECTS, FRAMING_MODES,
 } from "./utils.js";
@@ -50,6 +51,7 @@ const state = {
   narrationBakedSpeed: 1, // speed already baked into the narration file
   narrationSpeedApplied: false, // true when generation baked the slider speed
   narrationChunks: null, // [{text, duration}] per TTS chunk, file timeline
+  narrationSegments: null, // [{start, text, duration, blob}] time-anchored narration
   narrationScript: null, // script snapshot the narration was generated from
   alignedCues: null, // word-aligned cues, narration-file timeline
   alignedScript: null, // script snapshot the alignment was computed for
@@ -180,6 +182,7 @@ function clearPartWork() {
   state.narrationBakedSpeed = 1;
   state.narrationSpeedApplied = false;
   state.narrationChunks = null;
+  state.narrationSegments = null;
   state.narrationScript = null;
   state.alignedCues = null;
   state.alignedScript = null;
@@ -896,10 +899,27 @@ function currentCues() {
   if (!script) return { cues: [], mode: "estimate" };
   const offset = subtitleOffset();
   if (!state.narrationBlob || !(state.narrationDuration > 0)) {
+    const timed = parseTimedScript(script);
+    if (timed) {
+      return {
+        cues: applyCueOffset(timedSegmentCues(timed), offset),
+        mode: "timed",
+      };
+    }
     const duration = estimateNarrationSeconds(script) / currentSpeed();
     return { cues: applyCueOffset(cueTimeline(script, duration), offset), mode: "estimate" };
   }
   const factor = state.narrationBakedSpeed / currentSpeed();
+  if (state.narrationSegments?.length && state.narrationScript === script) {
+    // Time-anchored: segment start times are fixed to their scenes; only
+    // each segment's speech duration scales with the speed slider.
+    const segs = state.narrationSegments.map((seg) => ({
+      start: seg.start,
+      text: seg.text,
+      duration: (seg.duration || 0) * factor,
+    }));
+    return { cues: applyCueOffset(timedSegmentCues(segs), offset), mode: "timed" };
+  }
   let base;
   let mode;
   if (state.alignedCues?.length && state.alignedScript === script) {
@@ -909,13 +929,14 @@ function currentCues() {
     base = cueTimelineFromChunks(state.narrationChunks);
     mode = "chunk";
   } else {
-    base = cueTimeline(script, state.narrationDuration);
+    base = cueTimeline(stripTimedScript(script), state.narrationDuration);
     mode = "estimate";
   }
   return { cues: applyCueOffset(scaleCues(base, factor), offset), mode };
 }
 
 function timingModeLabel(mode) {
+  if (mode === "timed") return "ဇာတ်ဝင်ခန်းအချိန်နဲ့ ချိန်ပြီး";
   if (mode === "aligned") return "အသံနဲ့ ညှိပြီး";
   if (mode === "chunk") return "အပိုင်းလိုက် ခန့်မှန်း";
   return "ခန့်မှန်းချက်";
@@ -924,7 +945,9 @@ function timingModeLabel(mode) {
 function refreshTimingInfo() {
   const { mode } = currentCues();
   let text;
-  if (mode === "aligned") {
+  if (mode === "timed") {
+    text = "စာတန်းထိုး အချိန် — ဇာတ်ဝင်ခန်းအချိန်နဲ့ ချိန်ပြီး ဖြစ်ပါတယ်။ စာကြောင်းတိုင်းမှာ အချိန်တပ်ထားလို့ အသံနဲ့ စာတန်းထိုးက အဲဒီဇာတ်ဝင်ခန်းမှာပဲ ပေါ်ပါမယ်။";
+  } else if (mode === "aligned") {
     text = "စာတန်းထိုး အချိန် — အသံနဲ့ ညှိပြီး ဖြစ်ပါတယ်။ စကားလုံးတစ်လုံးချင်းရဲ့ အချိန်အတိုင်း ချိန်ထားလို့ အသံနဲ့ အတိအကျ ကိုက်ပါမယ်။";
   } else if (mode === "chunk") {
     text = "စာတန်းထိုး အချိန် — အပိုင်းလိုက် ခန့်မှန်း ဖြစ်ပါတယ်။ အသံအပိုင်းတစ်ခုချင်းရဲ့ ကြာချိန်အတိအကျနဲ့ ချိန်ထားလို့ အရင်ထက် အများကြီး ပိုကိုက်ပါမယ်။";
@@ -994,6 +1017,11 @@ function currentSpeed() {
   return clamp(Number($("speedRange").value) || 1, 0.7, 1.5);
 }
 function narrationEffectiveDuration() {
+  if (state.narrationSegments?.length) {
+    const factor = state.narrationBakedSpeed / currentSpeed();
+    const last = state.narrationSegments[state.narrationSegments.length - 1];
+    return last.start + (last.duration || 0) * factor;
+  }
   return effectiveDuration(state.narrationDuration, currentSpeed(), state.narrationBakedSpeed);
 }
 function refreshSpeedInfo() {
@@ -1066,7 +1094,7 @@ function loadAudioDuration(url) {
   });
 }
 
-async function setNarration(blob, { isAi, name, bakedSpeed = 1, label = null, chunks = null, script = null }) {
+async function setNarration(blob, { isAi, name, bakedSpeed = 1, label = null, chunks = null, script = null, segments = null }) {
   // A new narration makes any in-flight alignment stale.
   invalidateAlignment();
   state.narrationId += 1;
@@ -1081,7 +1109,8 @@ async function setNarration(blob, { isAi, name, bakedSpeed = 1, label = null, ch
   // New narration invalidates any previous alignment; chunk timing only
   // applies to the exact script this audio was generated from.
   state.narrationChunks = chunks?.length ? chunks : null;
-  state.narrationScript = chunks?.length ? script : null;
+  state.narrationSegments = segments?.length ? segments : null;
+  state.narrationScript = (chunks?.length || segments?.length) ? script : null;
   state.alignedCues = null;
   state.alignedScript = null;
   state.narrationDuration = await loadAudioDuration(state.narrationUrl);
@@ -1145,7 +1174,24 @@ $("generateTtsBtn").addEventListener("click", async () => {
   const voiceName = provider === "edge"
     ? (voice === "Nilar" ? "နီလာ" : "သီဟ")
     : voice;
-  const chunks = splitTextChunks(text, TTS_CHUNK_CHARS);
+  const timedLines = parseTimedScript(text);
+  // Time-anchored script: group nearby lines into one TTS call each,
+  // keeping the group's scene start time so export can place the audio
+  // (and its subtitles) on the right scene with silence in between.
+  const timedGroups = [];
+  if (timedLines) {
+    for (const line of timedLines) {
+      const last = timedGroups[timedGroups.length - 1];
+      if (last && last.text.length < 60 && line.start - last.start < 12) {
+        last.text += ` ${line.text}`;
+      } else {
+        timedGroups.push({ start: line.start, text: line.text });
+      }
+    }
+  }
+  const chunks = timedLines
+    ? timedGroups.map((g) => g.text)
+    : splitTextChunks(text, TTS_CHUNK_CHARS);
   const btn = $("generateTtsBtn");
   btn.disabled = true;
   btn.textContent = "အသံ ထုတ်နေပါတယ်… ခဏစောင့်ပါ";
@@ -1178,11 +1224,20 @@ $("generateTtsBtn").addEventListener("click", async () => {
       chunkMeta.push({ text: chunks[i], ...measured });
     }
     const usableChunks = chunkMeta.every((c) => c.duration > 0) ? chunkMeta : null;
+    const segments = timedLines && usableChunks
+      ? timedGroups.map((g, i) => ({
+          start: g.start,
+          text: g.text,
+          duration: chunkMeta[i].duration,
+          blob: blobs[i],
+        }))
+      : null;
     const blob = await concatAudioBlobs(blobs);
     const ext = provider === "edge" ? "mp3" : "wav";
     await setNarration(blob, {
       isAi: true,
       chunks: usableChunks,
+      segments,
       script: text,
       name: `narration-part-${state.segmentIndex + 1}.${ext}`,
       bakedSpeed: speed,
@@ -1196,7 +1251,7 @@ $("generateTtsBtn").addEventListener("click", async () => {
       `"clip ကြာချိန်နဲ့ ကိုက်အောင် အလိုအလျောက် ညှိမယ်" ခလုတ် နှိပ်နိုင်ပါတယ်။`,
       "ok",
     );
-    maybeAutoAlign();
+    if (!segments) maybeAutoAlign();
   } catch (err) {
     showStatus(`${err.message || "အဆင်မပြေဖြစ်သွားပါတယ်။"} ခလုတ်ကို ထပ်နှိပ်ပြီး ပြန်စမ်းနိုင်ပါတယ်။`, "error");
   } finally {
@@ -2303,9 +2358,10 @@ async function exportVideo() {
   const burn = $("burnSubtitles").checked && Boolean(script);
   // Same cue list + origin as SRT/preview: t=0 is the narration start.
   // Without narration, cues spread across the trimmed clip instead.
+  const timedScript = parseTimedScript(script);
   const timeline = !burn
     ? []
-    : state.narrationBlob
+    : state.narrationBlob || timedScript
       ? currentCues().cues
       : applyCueOffset(cueTimeline(script, trimDuration), subtitleOffset());
   const filterCss = currentFilterCss();
@@ -2335,6 +2391,7 @@ async function exportVideo() {
   const actx = new AudioCtx();
   let recorder = null;
   let narrationSource = null;
+  const narrationSources = [];
   const chunks = [];
 
   state.exporting = true;
@@ -2351,6 +2408,7 @@ async function exportVideo() {
     video.load();
     video.remove();
     if (narrationSource) { try { narrationSource.stop(); } catch { /* already stopped */ } }
+    for (const src of narrationSources) { try { src.stop(); } catch { /* already stopped */ } }
     actx.close().catch(() => {});
     state.exporting = false;
     $("exportBtn").disabled = false;
@@ -2372,7 +2430,16 @@ async function exportVideo() {
     originalSource.connect(originalGain).connect(streamDest);
 
     let narrationBuffer = null;
-    if (state.narrationBlob) {
+    const narrationSegmentBuffers = [];
+    if (state.narrationSegments?.length && state.narrationScript === script) {
+      for (const seg of state.narrationSegments) {
+        const buf = await seg.blob.arrayBuffer();
+        narrationSegmentBuffers.push({
+          start: seg.start,
+          buffer: await actx.decodeAudioData(buf.slice(0)),
+        });
+      }
+    } else if (state.narrationBlob) {
       const buf = await state.narrationBlob.arrayBuffer();
       narrationBuffer = await actx.decodeAudioData(buf.slice(0));
     }
@@ -2400,15 +2467,33 @@ async function exportVideo() {
     // pauses the video while elapsed/cues keep running. SRT uses the same
     // cue list with t=0 at narration start.
     const startAt = actx.currentTime + 0.08;
-    if (narrationBuffer) {
+    const narrationGain = actx.createGain();
+    narrationGain.gain.value = Number($("narrationVolume").value) / 100;
+    narrationGain.connect(streamDest);
+    const narrationRate = appliedPlaybackRate(currentSpeed(), state.narrationBakedSpeed);
+    if (narrationSegmentBuffers.length) {
+      // Each segment starts on its scene; gaps stay silent (original
+      // audio only), so voice/subtitles cannot drift into other scenes.
+      for (const seg of narrationSegmentBuffers) {
+        const when = startAt + (seg.start - trimStart);
+        const src = actx.createBufferSource();
+        src.buffer = seg.buffer;
+        src.playbackRate.value = narrationRate;
+        src.connect(narrationGain);
+        if (when >= startAt) {
+          src.start(when);
+        } else {
+          const offsetInBuffer = (startAt - when) * narrationRate;
+          if (offsetInBuffer < seg.buffer.duration) src.start(startAt, offsetInBuffer);
+        }
+        narrationSources.push(src);
+      }
+    } else if (narrationBuffer) {
       narrationSource = actx.createBufferSource();
       narrationSource.buffer = narrationBuffer;
       // Apply only the speed ratio not already baked into the file.
-      narrationSource.playbackRate.value =
-        appliedPlaybackRate(currentSpeed(), state.narrationBakedSpeed);
-      const narrationGain = actx.createGain();
-      narrationGain.gain.value = Number($("narrationVolume").value) / 100;
-      narrationSource.connect(narrationGain).connect(streamDest);
+      narrationSource.playbackRate.value = narrationRate;
+      narrationSource.connect(narrationGain);
       narrationSource.start(startAt);
     }
     video.playbackRate = 1;

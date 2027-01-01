@@ -294,6 +294,7 @@ test("isSupportedFontFile accepts font extensions only", () => {
 import {
   cueTimelineFromChunks, scaleCues, applyCueOffset,
   alignCuesToWords, buildSrtFromCues, normalizeAlignChars, speechBounds,
+  parseTimedScript, stripTimedScript, timedSegmentCues,
 } from "../public/utils.js";
 
 test("cueTimelineFromChunks anchors cues to real chunk durations", () => {
@@ -519,4 +520,28 @@ test("cueTimelineFromChunks keeps cues inside measured speech bounds", () => {
   assert.equal(cues[1].end, 4.5);
   assert.equal(cues[2].start, 5.25);
   assert.equal(cues[2].end, 9);
+});
+
+
+test("parseTimedScript reads scene timestamps and rejects untimed text", () => {
+  const timed = parseTimedScript("[0:00] ပထမ စာကြောင်း\n[0:07] ဒုတိယ စာကြောင်း\n[1:23] တတိယ");
+  assert.deepEqual(timed.map((t) => t.start), [0, 7, 83]);
+  assert.equal(timed[1].text, "ဒုတိယ စာကြောင်း");
+  assert.equal(parseTimedScript("အချိန်မပါတဲ့ စာသား\nနောက်တစ်ကြောင်း"), null);
+  assert.equal(parseTimedScript("[0:07] နောက်ကျ\n[0:03] စော"), null);
+  assert.equal(stripTimedScript("[0:00] ပထမ\n[0:07] ဒုတိယ"), "ပထမ\nဒုတိယ");
+});
+
+test("timedSegmentCues keeps subtitles inside their scene window", () => {
+  const cues = timedSegmentCues([
+    { start: 0, text: "ပထမ စာကြောင်း", duration: 3 },
+    { start: 10, text: "ဒုတိယ စာကြောင်း", duration: 20 },
+    { start: 18, text: "တတိယ စာကြောင်း", duration: 4 },
+  ]);
+  assert.equal(cues[0].start, 0);
+  assert.ok(cues[0].end <= 3);
+  // Long narration is capped at the next scene, never spilling over.
+  assert.equal(cues[1].start, 10);
+  assert.ok(cues[1].end <= 18);
+  assert.equal(cues[2].start, 18);
 });

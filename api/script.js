@@ -18,7 +18,7 @@ const PROMPTS = {
     "Do NOT summarize. Do NOT add narration, explanations, speaker labels, or any plot detail that is not spoken.",
     "If a short part is genuinely inaudible, write [မကြားရပါ] sparingly in its place.",
     "If there is no audible speech at all, output exactly: [စကားပြောသံ မပါပါ]",
-    "Output ONLY the Burmese translation text in Myanmar Unicode script, split into short lines. Never output Georgian, Russian, English or any other language or script. No markdown, no headings, no quotation marks around the whole text.",
+    "Output ONLY the Burmese translation in Myanmar Unicode script. Prefix EVERY line with the time that dialogue starts, like [0:00] or [1:23], using the frame timestamps and dialogue order. One short line per timestamp, a new timestamp every few seconds. Never output Georgian, Russian, English or any other language or script. No markdown, no headings, no quotation marks around the whole text.",
   ].join("\n"),
   summary: [
     "You are a Burmese movie-recap narrator writing a short voiceover script.",
@@ -28,7 +28,7 @@ const PROMPTS = {
     "Never mention an event, place or character before they appear, and never move something that happens later to an earlier line. The narration is played over the video in sequence, so a line that describes a later scene while an earlier scene is showing is wrong.",
     "Refer to each character consistently by their visible appearance (for example clothing or hair) so the viewer can tell who is who. Do NOT invent character names, relationships, places, motives, or events that are not observable. If something is unclear, describe only what is visible.",
     "Keep it brief enough to read aloud within the clip length, in short lines suitable for subtitles.",
-    "Output ONLY the Burmese narration text in Myanmar Unicode script. Never output Georgian, Russian, English or any other language or script. No markdown, no headings, no explanations.",
+    "Output ONLY the Burmese narration in Myanmar Unicode script. Prefix EVERY line with the time that line should start playing, like [0:00] or [1:23], matched to the frame timestamps so the line describes the scene on screen at that moment. One short line per timestamp, a new timestamp every 4 to 8 seconds, covering the whole segment. Never output Georgian, Russian, English or any other language or script. No markdown, no headings, no explanations.",
   ].join("\n"),
 };
 
@@ -40,7 +40,7 @@ const TRANSCRIPT_PROMPTS = {
     "Translate the transcript faithfully into natural, fluent Burmese (Myanmar Unicode).",
     "Do NOT summarize. Do NOT add narration, explanations, speaker labels, or any plot detail that is not in the transcript.",
     "Fix obvious speech-recognition errors only when the intended word is clear from context.",
-    "Output ONLY the Burmese translation text in Myanmar Unicode script, split into short lines. Never output Georgian, Russian, English or any other language or script. No markdown, no headings, no quotation marks around the whole text.",
+    "Output ONLY the Burmese translation in Myanmar Unicode script. Prefix EVERY line with the time that dialogue starts, like [0:00] or [1:23], using the frame timestamps and dialogue order. One short line per timestamp, a new timestamp every few seconds. Never output Georgian, Russian, English or any other language or script. No markdown, no headings, no quotation marks around the whole text.",
   ].join("\n"),
   summary: [
     "You are a Burmese movie-recap narrator writing a short voiceover script.",
@@ -50,7 +50,7 @@ const TRANSCRIPT_PROMPTS = {
     "Never mention an event, place or character before they appear, and never move dialogue or an event that happens later to an earlier line. The narration is played over the video in sequence, so a line that describes a later scene while an earlier scene is showing is wrong.",
     "Refer to each character consistently by their visible appearance (for example clothing or hair) so the viewer can tell who is who. Do NOT invent character names, relationships, places, motives, or events that are not in the transcript or frames.",
     "Keep it brief enough to read aloud within the clip length, in short lines suitable for subtitles.",
-    "Output ONLY the Burmese narration text in Myanmar Unicode script. Never output Georgian, Russian, English or any other language or script. No markdown, no headings, no explanations.",
+    "Output ONLY the Burmese narration in Myanmar Unicode script. Prefix EVERY line with the time that line should start playing, like [0:00] or [1:23], matched to the frame timestamps so the line describes the scene on screen at that moment. One short line per timestamp, a new timestamp every 4 to 8 seconds, covering the whole segment. Never output Georgian, Russian, English or any other language or script. No markdown, no headings, no explanations.",
   ].join("\n"),
 };
 
