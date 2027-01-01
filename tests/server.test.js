@@ -519,7 +519,7 @@ test("callGemini skips a model that just returned 503 on the next request", asyn
 });
 
 
-import scriptHandler from "../api/script.js";
+import scriptHandler, { isMostlyMyanmar } from "../api/script.js";
 
 test("script handler labels frames with timestamps and asks for chronological narration", async () => {
   const oldFetch = globalThis.fetch;
@@ -530,7 +530,7 @@ test("script handler labels frames with timestamps and asks for chronological na
     sentBody = JSON.parse(opts.body);
     return {
       ok: true, status: 200,
-      json: async () => ({ steps: [{ content: [{ type: "text", text: "ဇာတ်လမ်း" }] }] }),
+      json: async () => ({ steps: [{ content: [{ type: "text", text: "မြန်မာ ဇာတ်လမ်းပြော စာသား ဖြစ်ပါတယ်" }] }] }),
     };
   };
   try {
@@ -557,6 +557,45 @@ test("script handler labels frames with timestamps and asks for chronological na
     // Frame labels sit immediately before their images.
     const labelIdx = content.findIndex((c) => c.text?.includes("[Frame at 2:05"));
     assert.equal(content[labelIdx + 1].type, "image");
+  } finally {
+    globalThis.fetch = oldFetch;
+    if (oldKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = oldKey;
+  }
+});
+
+
+test("isMostlyMyanmar rejects other scripts", () => {
+  assert.equal(isMostlyMyanmar("မြန်မာ ဇာတ်လမ်းပြော စာသား ဖြစ်ပါတယ်"), true);
+  assert.equal(isMostlyMyanmar("გვინ ჭრალაბ შიგსაბგეა ჭკუდლს"), false);
+  assert.equal(isMostlyMyanmar("This is English narration text"), false);
+  assert.equal(isMostlyMyanmar(""), false);
+});
+
+test("script handler retries when Gemini answers in the wrong language", async () => {
+  const oldFetch = globalThis.fetch;
+  const oldKey = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = "test-key";
+  const answers = [
+    "გვინ ჭრალაბ შიგსაბგეა ჭკუდლს გენბეუ",
+    "မြန်မာ ဇာတ်လမ်းပြော စာသား ဖြစ်ပါတယ် ရှင်",
+  ];
+  let calls = 0;
+  globalThis.fetch = async () => ({
+    ok: true, status: 200,
+    json: async () => ({
+      steps: [{ content: [{ type: "text", text: answers[calls++] }] }],
+    }),
+  });
+  try {
+    const res = mockRes();
+    await scriptHandler({
+      method: "POST",
+      body: { consent: true, mode: "summary", frames: [], transcript: "hello" },
+    }, res);
+    assert.equal(res.statusCode, 200);
+    assert.equal(calls, 2);
+    assert.match(JSON.parse(res.body).script, /မြန်မာ/);
   } finally {
     globalThis.fetch = oldFetch;
     if (oldKey === undefined) delete process.env.GEMINI_API_KEY;

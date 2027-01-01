@@ -18,7 +18,7 @@ const PROMPTS = {
     "Do NOT summarize. Do NOT add narration, explanations, speaker labels, or any plot detail that is not spoken.",
     "If a short part is genuinely inaudible, write [မကြားရပါ] sparingly in its place.",
     "If there is no audible speech at all, output exactly: [စကားပြောသံ မပါပါ]",
-    "Output ONLY the Burmese translation text, split into short lines. No markdown, no headings, no quotation marks around the whole text.",
+    "Output ONLY the Burmese translation text in Myanmar Unicode script, split into short lines. Never output Georgian, Russian, English or any other language or script. No markdown, no headings, no quotation marks around the whole text.",
   ].join("\n"),
   summary: [
     "You are a Burmese movie-recap narrator writing a short voiceover script.",
@@ -28,7 +28,7 @@ const PROMPTS = {
     "Never mention an event, place or character before they appear, and never move something that happens later to an earlier line. The narration is played over the video in sequence, so a line that describes a later scene while an earlier scene is showing is wrong.",
     "Refer to each character consistently by their visible appearance (for example clothing or hair) so the viewer can tell who is who. Do NOT invent character names, relationships, places, motives, or events that are not observable. If something is unclear, describe only what is visible.",
     "Keep it brief enough to read aloud within the clip length, in short lines suitable for subtitles.",
-    "Output ONLY the Burmese narration text. No markdown, no headings, no explanations.",
+    "Output ONLY the Burmese narration text in Myanmar Unicode script. Never output Georgian, Russian, English or any other language or script. No markdown, no headings, no explanations.",
   ].join("\n"),
 };
 
@@ -40,7 +40,7 @@ const TRANSCRIPT_PROMPTS = {
     "Translate the transcript faithfully into natural, fluent Burmese (Myanmar Unicode).",
     "Do NOT summarize. Do NOT add narration, explanations, speaker labels, or any plot detail that is not in the transcript.",
     "Fix obvious speech-recognition errors only when the intended word is clear from context.",
-    "Output ONLY the Burmese translation text, split into short lines. No markdown, no headings, no quotation marks around the whole text.",
+    "Output ONLY the Burmese translation text in Myanmar Unicode script, split into short lines. Never output Georgian, Russian, English or any other language or script. No markdown, no headings, no quotation marks around the whole text.",
   ].join("\n"),
   summary: [
     "You are a Burmese movie-recap narrator writing a short voiceover script.",
@@ -50,9 +50,22 @@ const TRANSCRIPT_PROMPTS = {
     "Never mention an event, place or character before they appear, and never move dialogue or an event that happens later to an earlier line. The narration is played over the video in sequence, so a line that describes a later scene while an earlier scene is showing is wrong.",
     "Refer to each character consistently by their visible appearance (for example clothing or hair) so the viewer can tell who is who. Do NOT invent character names, relationships, places, motives, or events that are not in the transcript or frames.",
     "Keep it brief enough to read aloud within the clip length, in short lines suitable for subtitles.",
-    "Output ONLY the Burmese narration text. No markdown, no headings, no explanations.",
+    "Output ONLY the Burmese narration text in Myanmar Unicode script. Never output Georgian, Russian, English or any other language or script. No markdown, no headings, no explanations.",
   ].join("\n"),
 };
+
+/**
+ * The narration/translation must be Burmese. Occasionally a fallback model
+ * answers in a completely different language/script (seen in production:
+ * Georgian), which is useless as a script — detect it so we can retry
+ * instead of handing the user garbage.
+ */
+export function isMostlyMyanmar(text) {
+  const str = String(text || "");
+  const myanmar = (str.match(/[\u1000-\u109F]/g) || []).length;
+  const letters = (str.match(/\p{L}/gu) || []).length;
+  return myanmar >= 10 && letters > 0 && myanmar / letters >= 0.5;
+}
 
 export default async function handler(req, res) {
   const startedAt = Date.now();
@@ -140,26 +153,59 @@ export default async function handler(req, res) {
     // slow or overloaded, a lite model is far more likely to finish inside
     // the remaining budget than another heavy model.
     : ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash"];
+  const callOptions = {
+    models: [primaryModel, ...fallbackModels],
+    // Budget from when the request arrived (body upload/parsing counts),
+    // keeping a reserve under Vercel's 60 s function limit so the user
+    // gets a clean Burmese error instead of a runtime timeout. Cap each
+    // attempt so one slow model cannot starve every fallback.
+    deadlineMs: Math.max(3000, 52000 - (Date.now() - startedAt)),
+    perAttemptMs: 16000,
+  };
   try {
-    const data = await callGemini(
+    let data = await callGemini(
       {
         model: primaryModel,
         store: false,
         input: [{ type: "user_input", content }],
       },
-      {
-        models: [primaryModel, ...fallbackModels],
-        // Budget from when the request arrived (body upload/parsing counts),
-        // keeping a reserve under Vercel's 60 s function limit so the user
-        // gets a clean Burmese error instead of a runtime timeout. Cap each
-        // attempt so one slow model cannot starve every fallback.
-        deadlineMs: Math.max(3000, 52000 - (Date.now() - startedAt)),
-        perAttemptMs: 16000,
-      },
+      callOptions,
     );
-    const script = extractText(data);
+    let script = extractText(data);
+    if (script && !isMostlyMyanmar(script)) {
+      // Wrong language/script entirely: one retry with the rule shouted,
+      // still inside the same overall budget.
+      console.error("Gemini script was not Burmese; retrying once");
+      const retryContent = [
+        {
+          type: "text",
+          text: "IMPORTANT: Your previous answer was in the wrong language. " +
+            "Write the entire output ONLY in Burmese (Myanmar Unicode script). " +
+            "Do not use Georgian, Russian, English or any other script.",
+        },
+        ...content,
+      ];
+      data = await callGemini(
+        {
+          model: primaryModel,
+          store: false,
+          input: [{ type: "user_input", content: retryContent }],
+        },
+        {
+          ...callOptions,
+          deadlineMs: Math.max(3000, 52000 - (Date.now() - startedAt)),
+        },
+      );
+      script = extractText(data);
+    }
     if (!script) {
       return sendError(res, 502, "AI က စာသား မထုတ်ပေးနိုင်ခဲ့ပါဘူး။ ထပ်စမ်းကြည့်ပါ။");
+    }
+    if (!isMostlyMyanmar(script)) {
+      return sendError(
+        res, 502,
+        "AI က မြန်မာစာနဲ့ မထုတ်ပေးနိုင်ခဲ့ပါဘူး။ ခဏနေမှ ထပ်စမ်းကြည့်ပါ။",
+      );
     }
     return sendJson(res, 200, { script, modelUsed: data.__modelUsed || primaryModel });
   } catch (err) {
