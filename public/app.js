@@ -3,6 +3,8 @@ import {
   estimateNarrationSeconds, encodeWav, bytesToBase64, clamp,
   splitTextChunks, concatAudioBlobs, FILTERS,
   effectiveDuration, appliedPlaybackRate, autoFitSpeed, clampSubtitlePos,
+  segmentCount, audioChunkRanges, splitSamples, frameCountForSegment,
+  framesForChunk,
 } from "./utils.js";
 
 const $ = (id) => document.getElementById(id);
@@ -10,9 +12,11 @@ const MAX_VIDEO_BYTES = Math.floor(1.5 * 1024 * 1024 * 1024);
 const WARN_VIDEO_BYTES = 200 * 1024 * 1024;
 const DECODE_AUDIO_MAX_BYTES = 150 * 1024 * 1024;
 const MAX_VIDEO_SECONDS = 60 * 60;
-const SEGMENT_SECONDS = 60;
+const SEGMENT_LENGTHS = [60, 120, 180]; // selectable part lengths (seconds)
+const AUDIO_CHUNK_SECONDS = 55; // max WAV chunk sent per AI request (body cap)
+const MAX_TRANSCRIPT_CHARS = 40000;
 const MAX_NARRATION_BYTES = 100 * 1024 * 1024;
-const MAX_SCRIPT_CHARS = 10000;
+const MAX_SCRIPT_CHARS = 16000;
 const TTS_CHUNK_CHARS = 1200;
 const MAX_PAYLOAD_CHARS = 3_700_000; // safely under Vercel's 4.5 MB body cap
 
@@ -23,6 +27,12 @@ const state = {
   videoDuration: 0,
   videoWidth: 0,
   videoHeight: 0,
+  segmentSeconds: (() => {
+    try {
+      const saved = Number(localStorage.getItem("segmentSeconds"));
+      return SEGMENT_LENGTHS.includes(saved) ? saved : 60;
+    } catch { return 60; }
+  })(),
   segmentIndex: 0, // 0-based part number
   segmentStart: 0,
   segmentEnd: 0,
@@ -62,9 +72,34 @@ function showStatus(message, kind = "info", sticky = false) {
 }
 function clearStatus() { $("status").hidden = true; }
 
-// ---------- segments (60-second parts) ----------
+// ---------- segments (1 / 2 / 3-minute parts) ----------
+function segmentLengthLabel(seconds = state.segmentSeconds) {
+  if (seconds === 120) return "၂ မိနစ်";
+  if (seconds === 180) return "၃ မိနစ်";
+  return "၁ မိနစ် (စက္ကန့် ၆၀)";
+}
 function totalSegments() {
-  return Math.max(1, Math.ceil(state.videoDuration / SEGMENT_SECONDS));
+  return segmentCount(state.videoDuration, state.segmentSeconds);
+}
+function updateSegmentLengthUi() {
+  $("segmentLengthSelect").value = String(state.segmentSeconds);
+  const parts60 = segmentCount(MAX_VIDEO_SECONDS, state.segmentSeconds);
+  $("partLengthLimit").textContent =
+    `တစ်ခါလုပ်ရင် ${segmentLengthLabel()} စာ အပိုင်းတစ်ပိုင်းစီ လုပ်ရပါတယ် ` +
+    `(အပိုင်းကြာချိန် ၁ / ၂ / ၃ မိနစ် ရွေးနိုင်ပါတယ်)`;
+  $("segmentLengthInfo").textContent =
+    `အပိုင်းတစ်ပိုင်းက ${segmentLengthLabel()} ကြာပါမယ်။ မိနစ် ၆၀ ဗီဒီယိုဆိုရင် ` +
+    `အပိုင်း ${parts60} ပိုင်း ဖြစ်ပါမယ်။ အပိုင်း ရှည်လေလေ AI အကြိမ်ရေ၊ quota နဲ့ ` +
+    `ထုတ်ချိန် (realtime မို့ အပိုင်းကြာချိန်လောက်) ပိုကုန်လေလေပါ။ ` +
+    "ထုတ်နေချိန် ဖုန်း screen ကို ဖွင့်ထားပေးပါ။";
+  $("consentFramesText").textContent =
+    `ပုံ အများဆုံး ${frameCountForSegment(state.segmentSeconds)} ပုံနဲ့ ` +
+    "အဲဒီအပိုင်းရဲ့ ထုတ်ယူထားတဲ့ အသံ (အသံရှည်ရင် အပိုင်းငယ်ခွဲပြီး) ကိုပဲ";
+  $("exportRealtimeInfo").textContent =
+    `ရွေးထားတဲ့ အပိုင်းကိုပဲ ပြင်ပြီး ထုတ်မှာပါ။ ပြင်ဆင်တာနဲ့ ထုတ်တာအားလုံး ` +
+    `ဖုန်းပေါ်မှာပဲ လုပ်တာပါ။ ဆာဗာဆီ မတင်ပါဘူး။ ထုတ်တာက realtime ဖြစ်လို့ ` +
+    `${segmentLengthLabel()} စာ အပိုင်းဆိုရင် ထုတ်ချိန် ${segmentLengthLabel()} လောက် ` +
+    "ကြာနိုင်ပါတယ်။ ထုတ်နေချိန် ဖုန်း screen ကို ဖွင့်ထားပေးပါ။";
 }
 function segmentLength() {
   return Math.max(0, state.segmentEnd - state.segmentStart);
@@ -74,8 +109,8 @@ function partLabel() {
 }
 function applySegment(index) {
   state.segmentIndex = clamp(index, 0, totalSegments() - 1);
-  state.segmentStart = state.segmentIndex * SEGMENT_SECONDS;
-  state.segmentEnd = Math.min(state.videoDuration, state.segmentStart + SEGMENT_SECONDS);
+  state.segmentStart = state.segmentIndex * state.segmentSeconds;
+  state.segmentEnd = Math.min(state.videoDuration, state.segmentStart + state.segmentSeconds);
   $("segmentInput").value = String(state.segmentIndex + 1);
   $("segmentInput").max = String(totalSegments());
   $("segmentInfo").textContent =
@@ -109,20 +144,54 @@ function clearPartWork() {
   $("resultWrap").hidden = true;
   refreshButtons();
 }
+function hasPartWork() {
+  return Boolean($("scriptText").value.trim() || state.narrationBlob || state.resultBlob);
+}
+function confirmClearPartWork(actionText) {
+  if (!hasPartWork()) return true;
+  const ok = confirm(
+    `${actionText} လက်ရှိအပိုင်းရဲ့ စာသား၊ အသံနဲ့ ထုတ်ပြီးသား ဗီဒီယို ပျောက်သွားပါမယ်။\n` +
+    "လိုရင် အရင် ဒေါင်းလုဒ် လုပ်ထားပါ။ ပြောင်းမလား။",
+  );
+  if (ok) clearPartWork();
+  return ok;
+}
 function switchSegment(index) {
   const target = clamp(index, 0, totalSegments() - 1);
   if (target === state.segmentIndex) { applySegment(target); return; }
-  if ($("scriptText").value.trim() || state.narrationBlob || state.resultBlob) {
-    const ok = confirm(
-      `အပိုင်း ${target + 1} ကို ပြောင်းရင် လက်ရှိအပိုင်းရဲ့ စာသား၊ အသံနဲ့ ထုတ်ပြီးသား ဗီဒီယို ပျောက်သွားပါမယ်။\n` +
-      "လိုရင် အရင် ဒေါင်းလုဒ် လုပ်ထားပါ။ ပြောင်းမလား။",
-    );
-    if (!ok) { applySegment(state.segmentIndex); return; }
-    clearPartWork();
+  if (!confirmClearPartWork(`အပိုင်း ${target + 1} ကို ပြောင်းရင်`)) {
+    applySegment(state.segmentIndex);
+    return;
   }
   applySegment(target);
   showStatus(`${partLabel()} (${formatDuration(state.segmentStart)}–${formatDuration(state.segmentEnd)}) ကို ရွေးပြီးပါပြီ။`, "ok");
 }
+function switchSegmentLength(seconds) {
+  const next = SEGMENT_LENGTHS.includes(seconds) ? seconds : 60;
+  if (next === state.segmentSeconds) { updateSegmentLengthUi(); return; }
+  if (!confirmClearPartWork(`အပိုင်းကြာချိန်ကို ${segmentLengthLabel(next)} သို့ ပြောင်းရင်`)) {
+    updateSegmentLengthUi(); // revert the select to the current length
+    return;
+  }
+  const keepStart = state.segmentStart;
+  state.segmentSeconds = next;
+  try { localStorage.setItem("segmentSeconds", String(next)); } catch { /* private mode */ }
+  updateSegmentLengthUi();
+  // Keep the same point in the video: map the old start time to its new part.
+  applySegment(Math.floor(keepStart / next));
+  showStatus(
+    state.videoFile
+      ? `အပိုင်းကြာချိန်ကို ${segmentLengthLabel()} လို့ ပြောင်းပြီးပါပြီ။ ` +
+        `စုစုပေါင်း ${totalSegments()} ပိုင်း ရှိပြီး ${partLabel()} ` +
+        `(${formatDuration(state.segmentStart)}–${formatDuration(state.segmentEnd)}) ကို ရွေးထားပါတယ်။`
+      : `အပိုင်းကြာချိန်ကို ${segmentLengthLabel()} လို့ သတ်မှတ်ပြီးပါပြီ။`,
+    "ok",
+  );
+}
+$("segmentLengthSelect").addEventListener("change", () => {
+  switchSegmentLength(Number($("segmentLengthSelect").value));
+});
+updateSegmentLengthUi();
 $("prevSegmentBtn").addEventListener("click", () => switchSegment(state.segmentIndex - 1));
 $("nextSegmentBtn").addEventListener("click", () => switchSegment(state.segmentIndex + 1));
 $("segmentInput").addEventListener("change", () => {
@@ -258,7 +327,7 @@ $("videoInput").addEventListener("change", async (event) => {
   if (file.size > WARN_VIDEO_BYTES) {
     showStatus(
       `ဗီဒီယို ရွေးပြီးပါပြီ။ ဖိုင်က ${formatBytes(file.size)} ကြီးလို့ ဖုန်း memory လေးနိုင်ပါတယ်။ ` +
-      `စက္ကန့် ၆၀ စာ အပိုင်းလိုက် (${totalSegments()} ပိုင်း) လုပ်ရပါမယ်။`,
+      `${segmentLengthLabel()} စာ အပိုင်းလိုက် (${totalSegments()} ပိုင်း) လုပ်ရပါမယ်။`,
       "info",
     );
   } else {
@@ -331,7 +400,7 @@ async function extractFrames() {
     video.onerror = () => reject(new Error("load"));
   });
   const duration = segmentLength();
-  const count = clamp(Math.round(duration / 5), 1, 8);
+  const count = frameCountForSegment(duration);
   const scale = Math.min(1, 640 / (video.videoWidth || 640));
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(2, Math.round(video.videoWidth * scale));
@@ -345,7 +414,13 @@ async function extractFrames() {
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.72));
     if (!blob) continue;
     const bytes = new Uint8Array(await blob.arrayBuffer());
-    frames.push({ mimeType: "image/jpeg", data: bytesToBase64(bytes) });
+    // `at` = seconds from segment start, used to distribute frames to
+    // audio chunks; stripped before sending to the server.
+    frames.push({
+      mimeType: "image/jpeg",
+      data: bytesToBase64(bytes),
+      at: ((i + 0.5) * duration) / count,
+    });
   }
   video.removeAttribute("src");
   video.load();
@@ -353,7 +428,7 @@ async function extractFrames() {
   return frames;
 }
 
-async function decodeSegmentAudioWavBase64() {
+async function decodeSegmentAudioChunks() {
   // Whole-file decode + slice. Only for files small enough for phone memory.
   const arrayBuffer = await state.videoFile.arrayBuffer();
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -365,12 +440,23 @@ async function decodeSegmentAudioWavBase64() {
   } finally {
     ctx.close().catch(() => {});
   }
-  return renderSegmentWavBase64(decoded);
+  return renderSegmentAudioChunks(decoded);
 }
 
-async function renderSegmentWavBase64(decoded, alreadySegment = false) {
+/**
+ * Render the segment audio at 16 kHz mono and split it into WAV chunks.
+ * A 2–3 minute WAV would exceed Vercel's 4.5 MB request cap, so longer
+ * parts are sent as ≤55-second chunks. Parts of ≤60 seconds stay a single
+ * chunk, exactly as before. Silent chunks are kept as placeholders
+ * (audio: null) so chunk order/timing stays aligned; only if every chunk
+ * is silent does this throw "silent".
+ * Returns [{ start, end, duration, audio: {mimeType, data} | null }].
+ */
+async function renderSegmentAudioChunks(decoded, alreadySegment = false) {
   const sampleRate = 16000;
-  const duration = alreadySegment ? decoded.duration : segmentLength();
+  const duration = alreadySegment
+    ? Math.min(decoded.duration, segmentLength() || decoded.duration)
+    : segmentLength();
   const length = Math.max(1, Math.ceil(duration * sampleRate));
   const offline = new OfflineAudioContext(1, length, sampleRate);
   const source = offline.createBufferSource();
@@ -380,12 +466,23 @@ async function renderSegmentWavBase64(decoded, alreadySegment = false) {
   else source.start(0, state.segmentStart, duration);
   const rendered = await offline.startRendering();
   const samples = rendered.getChannelData(0);
-  let peak = 0;
-  for (let i = 0; i < samples.length; i += 16) {
-    peak = Math.max(peak, Math.abs(samples[i]));
-  }
-  if (peak < 0.0005) throw new Error("silent");
-  return bytesToBase64(encodeWav(samples, sampleRate));
+  const maxChunk = duration <= 60 ? duration : AUDIO_CHUNK_SECONDS;
+  const chunks = splitSamples(samples, sampleRate, maxChunk).map((chunk) => {
+    let peak = 0;
+    for (let i = 0; i < chunk.samples.length; i += 16) {
+      peak = Math.max(peak, Math.abs(chunk.samples[i]));
+    }
+    return {
+      start: chunk.start,
+      end: chunk.end,
+      duration: chunk.duration,
+      audio: peak < 0.0005
+        ? null
+        : { mimeType: "audio/wav", data: bytesToBase64(encodeWav(chunk.samples, sampleRate)) },
+    };
+  });
+  if (!chunks.length || chunks.every((c) => !c.audio)) throw new Error("silent");
+  return chunks;
 }
 
 // Cancel button for realtime segment audio capture (created once).
@@ -397,9 +494,10 @@ cancelCaptureBtn.hidden = true;
 cancelCaptureBtn.addEventListener("click", () => { state.audioCaptureCancelled = true; });
 $("generateScriptBtn").after(cancelCaptureBtn);
 
-async function captureSegmentAudioWavBase64() {
-  // Realtime capture of just the selected segment. Used for large files
-  // where decoding the whole file would exhaust phone memory.
+async function captureSegmentAudioChunks() {
+  // Realtime capture of just the selected segment (up to 3 minutes), then
+  // decode + slice into ≤55-second WAV chunks. Used for large files where
+  // decoding the whole file would exhaust phone memory.
   const video = document.createElement("video");
   video.src = state.videoUrl;
   video.playsInline = true;
@@ -474,22 +572,51 @@ async function captureSegmentAudioWavBase64() {
     } finally {
       ctx.close().catch(() => {});
     }
-    return renderSegmentWavBase64(decoded, true);
+    return renderSegmentAudioChunks(decoded, true);
   } finally {
     cleanup();
   }
 }
 
-async function extractAudioWavBase64() {
+async function extractAudioChunks() {
   if (state.videoFile.size <= DECODE_AUDIO_MAX_BYTES) {
     try {
-      return await decodeSegmentAudioWavBase64();
+      return await decodeSegmentAudioChunks();
     } catch (err) {
       if (err.message === "silent") throw err;
       // Decode failed (codec/memory): fall through to realtime capture.
     }
   }
-  return captureSegmentAudioWavBase64();
+  return captureSegmentAudioChunks();
+}
+
+// Strip client-only fields and shrink frames until the payload fits the
+// server body cap. Returns null when it still does not fit.
+function fitScriptPayload(payload) {
+  const frames = (payload.frames || []).map(
+    ({ mimeType, data }) => ({ mimeType, data }),
+  );
+  let fitted = { ...payload, frames };
+  while (JSON.stringify(fitted).length > MAX_PAYLOAD_CHARS && frames.length > 2) {
+    frames.splice(Math.floor(frames.length / 2), 1);
+    fitted = { ...payload, frames };
+  }
+  return JSON.stringify(fitted).length > MAX_PAYLOAD_CHARS ? null : fitted;
+}
+
+async function callScriptApi(payload) {
+  const fitted = fitScriptPayload(payload);
+  if (!fitted) throw new Error("ပို့မယ့် အချက်အလက် ကြီးလွန်းနေပါတယ်။ ထပ်စမ်းကြည့်ပါ။");
+  const response = await fetch("/api/script", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(fitted),
+  });
+  const data = await response.json().catch(() => null);
+  if (!response.ok || !data?.script) {
+    throw new Error(data?.error || "AI က စာသား မထုတ်ပေးနိုင်ခဲ့ပါဘူး။ ထပ်စမ်းကြည့်ပါ။");
+  }
+  return data.script;
 }
 
 $("generateScriptBtn").addEventListener("click", async () => {
@@ -500,12 +627,12 @@ $("generateScriptBtn").addEventListener("click", async () => {
   btn.textContent = "လုပ်နေပါတယ်… ခဏစောင့်ပါ";
   try {
     showStatus(`${partLabel()} ထဲက ပုံတွေ ထုတ်နေပါတယ်…`, "info", true);
-    let frames = await extractFrames();
+    const frames = await extractFrames();
 
-    let audio = null;
+    let audioChunks = null;
     try {
       showStatus(`${partLabel()} အသံ ထုတ်နေပါတယ်…`, "info", true);
-      audio = { mimeType: "audio/wav", data: await extractAudioWavBase64() };
+      audioChunks = await extractAudioChunks();
     } catch (audioErr) {
       if (audioErr.code === "cancelled") {
         showStatus("အသံဖမ်းနေတာ ရပ်လိုက်ပါပြီ။ ခလုတ်ကို ထပ်နှိပ်ပြီး ပြန်စမ်းနိုင်ပါတယ်။", "info");
@@ -521,59 +648,108 @@ $("generateScriptBtn").addEventListener("click", async () => {
         return;
       }
     }
+    const audibleChunks = (audioChunks || []).filter((c) => c.audio);
 
     // Fast path: Groq/AssemblyAI transcription first (when keys are set on
-    // the server), then Gemini writes from transcript + frames. Any failure
-    // falls back to sending the audio to Gemini directly, as before.
+    // the server), one ≤55-second audio chunk at a time, then one Gemini
+    // call writes from the full transcript + frames. Any failure (including
+    // 501 = no transcriber configured) falls back to the Gemini audio path.
     let transcript = null;
     let transcriptProvider = null;
-    if (audio) {
+    let transcriptTruncated = false;
+    if (audibleChunks.length) {
       try {
-        showStatus("Groq/AssemblyAI နဲ့ အသံကို စာသားပြောင်းနေပါတယ်…", "info", true);
-        const tRes = await fetch("/api/transcribe", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ consent: true, audio }),
-        });
-        const tData = await tRes.json().catch(() => null);
-        if (tRes.ok && tData?.transcript) {
-          transcript = tData.transcript;
-          transcriptProvider = tData.provider;
+        const parts = [];
+        for (let i = 0; i < audibleChunks.length; i++) {
+          showStatus(
+            audibleChunks.length > 1
+              ? `Groq/AssemblyAI နဲ့ အသံကို စာသားပြောင်းနေပါတယ်… အသံအပိုင်း ${i + 1}/${audibleChunks.length}`
+              : "Groq/AssemblyAI နဲ့ အသံကို စာသားပြောင်းနေပါတယ်…",
+            "info", true,
+          );
+          const tRes = await fetch("/api/transcribe", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ consent: true, audio: audibleChunks[i].audio }),
+          });
+          const tData = await tRes.json().catch(() => null);
+          if (!tRes.ok || !tData?.transcript) {
+            throw new Error(tData?.error || "transcribe-unavailable");
+          }
+          parts.push(tData.transcript.trim());
+          transcriptProvider = transcriptProvider || tData.provider;
         }
-      } catch { /* fall back to Gemini audio path */ }
+        transcript = parts.filter(Boolean).join("\n");
+        if (transcript.length > MAX_TRANSCRIPT_CHARS) {
+          transcript = transcript.slice(0, MAX_TRANSCRIPT_CHARS);
+          transcriptTruncated = true;
+        }
+        if (!transcript) transcript = null;
+      } catch {
+        transcript = null;
+        transcriptProvider = null;
+      }
     }
 
-    let payload = transcript
-      ? { mode, consent: true, frames, transcript }
-      : { mode, consent: true, frames, audio };
-    while (JSON.stringify(payload).length > MAX_PAYLOAD_CHARS && frames.length > 2) {
-      frames.splice(Math.floor(frames.length / 2), 1);
-      payload = transcript
-        ? { mode, consent: true, frames, transcript }
-        : { mode, consent: true, frames, audio };
-    }
-    if (JSON.stringify(payload).length > MAX_PAYLOAD_CHARS) {
-      showStatus("ပို့မယ့် အချက်အလက် ကြီးလွန်းနေပါတယ်။ ထပ်စမ်းကြည့်ပါ။", "error");
-      return;
+    let script;
+    const notes = [];
+    if (transcript) {
+      showStatus(`${partLabel()} အတွက် Gemini AI ဆီ ပို့ပြီး စာသား ထုတ်နေပါတယ်…`, "info", true);
+      script = await callScriptApi({ mode, consent: true, frames, transcript });
+      notes.push(transcriptProvider === "groq"
+        ? "Groq နဲ့ အသံကို စာသားပြောင်းပြီး Gemini က ရေးပေးတာပါ။"
+        : "AssemblyAI နဲ့ အသံကို စာသားပြောင်းပြီး Gemini က ရေးပေးတာပါ။");
+      if (transcriptTruncated) {
+        notes.push("စာသားပြောင်းထားတာ အရမ်းရှည်လို့ အစပိုင်းကိုပဲ သုံးလိုက်ပါတယ်။");
+      }
+    } else if (audioChunks?.length) {
+      // Gemini fallback: one call per audio chunk with that chunk's frames,
+      // scripts joined in order. For summary mode each chunk gets its own
+      // short narration and they are joined — acceptable for longer parts.
+      const scripts = [];
+      let failedChunks = 0;
+      let firstError = null;
+      for (let i = 0; i < audioChunks.length; i++) {
+        const chunk = audioChunks[i];
+        if (!chunk.audio && mode === "translate") continue; // silent: no dialogue
+        showStatus(
+          audioChunks.length > 1
+            ? `Gemini AI ဆီ ပို့ပြီး စာသား ထုတ်နေပါတယ်… အသံအပိုင်း ${i + 1}/${audioChunks.length}`
+            : `${partLabel()} အတွက် Gemini AI ဆီ ပို့ပြီး စာသား ထုတ်နေပါတယ်…`,
+          "info", true,
+        );
+        try {
+          const chunkFrames = framesForChunk(frames, chunk);
+          scripts.push(await callScriptApi({
+            mode,
+            consent: true,
+            frames: chunkFrames.length ? chunkFrames : frames.slice(0, 2),
+            audio: chunk.audio,
+          }));
+        } catch (err) {
+          failedChunks++;
+          firstError = firstError || err;
+        }
+      }
+      if (!scripts.length) throw firstError || new Error("AI က စာသား မထုတ်ပေးနိုင်ခဲ့ပါဘူး။ ထပ်စမ်းကြည့်ပါ။");
+      script = scripts.map((t) => t.trim()).filter(Boolean).join("\n");
+      if (audioChunks.length > 1 && mode === "summary") {
+        notes.push("အပိုင်းရှည်လို့ အသံအပိုင်းငယ်အလိုက် အကျဉ်းချုပ် ရေးပြီး ဆက်ထားတာပါ။");
+      }
+      if (failedChunks) {
+        notes.push(`အသံအပိုင်း ${failedChunks} ပိုင်း မအောင်မြင်လို့ ကျန်တာကိုပဲ ဆက်ထားပါတယ်။`);
+      }
+    } else {
+      // Frames only (no usable audio).
+      showStatus(`${partLabel()} အတွက် Gemini AI ဆီ ပို့ပြီး စာသား ထုတ်နေပါတယ်…`, "info", true);
+      script = await callScriptApi({ mode, consent: true, frames, audio: null });
     }
 
-    showStatus(`${partLabel()} အတွက် Gemini AI ဆီ ပို့ပြီး စာသား ထုတ်နေပါတယ်…`, "info", true);
-    const response = await fetch("/api/script", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    const data = await response.json().catch(() => null);
-    if (!response.ok || !data?.script) {
-      throw new Error(data?.error || "AI က စာသား မထုတ်ပေးနိုင်ခဲ့ပါဘူး။ ထပ်စမ်းကြည့်ပါ။");
-    }
-    $("scriptText").value = data.script;
-    const pathNote = transcriptProvider === "groq"
-      ? "Groq နဲ့ အသံကို စာသားပြောင်းပြီး Gemini က ရေးပေးတာပါ။ "
-      : transcriptProvider === "assemblyai"
-        ? "AssemblyAI နဲ့ အသံကို စာသားပြောင်းပြီး Gemini က ရေးပေးတာပါ။ "
-        : "";
-    showStatus(`${pathNote}စာသား ရပါပြီ။ သေချာ စစ်ပြီး ပြင်ချင်တာ ပြင်ပေးပါ။ အသံကို အလိုအလျောက် မထုတ်ထားပါဘူး။`, "ok");
+    $("scriptText").value = script;
+    showStatus(
+      `${notes.join(" ")}${notes.length ? " " : ""}စာသား ရပါပြီ။ သေချာ စစ်ပြီး ပြင်ချင်တာ ပြင်ပေးပါ။ အသံကို အလိုအလျောက် မထုတ်ထားပါဘူး။`,
+      "ok",
+    );
   } catch (err) {
     showStatus(`${err.message || "အဆင်မပြေဖြစ်သွားပါတယ်။"} ခလုတ်ကို ထပ်နှိပ်ပြီး ပြန်စမ်းနိုင်ပါတယ်။`, "error");
   } finally {

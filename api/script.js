@@ -3,12 +3,12 @@ import {
   callGemini, extractText, getGeminiKeys, MISSING_KEY_MESSAGE, UPSTREAM_MESSAGE,
 } from "./_lib.js";
 
-const MAX_FRAMES = 8;
+const MAX_FRAMES = 16; // 2–3 minute parts send up to 16 still frames
 const MAX_TOTAL_DECODED = 3 * 1024 * 1024; // stay safely under Vercel's 4.5 MB cap
 const FRAME_MIME = new Set(["image/jpeg", "image/png", "image/webp"]);
 const AUDIO_MIME = new Set(["audio/wav", "audio/x-wav", "audio/mpeg", "audio/mp4", "audio/ogg"]);
 
-const MAX_TRANSCRIPT_CHARS = 20000;
+const MAX_TRANSCRIPT_CHARS = 40000;
 
 const PROMPTS = {
   translate: [
@@ -66,7 +66,7 @@ export default async function handler(req, res) {
   }
   const frames = Array.isArray(body.frames) ? body.frames : [];
   if (frames.length > MAX_FRAMES) {
-    return sendError(res, 400, "ပုံက အများဆုံး ၈ ပုံပဲ ပို့လို့ရပါတယ်။");
+    return sendError(res, 400, "ပုံက အများဆုံး ၁၆ ပုံပဲ ပို့လို့ရပါတယ်။");
   }
   let totalDecoded = 0;
   for (const frame of frames) {

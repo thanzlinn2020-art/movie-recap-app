@@ -190,3 +190,71 @@ test("clampSubtitlePos keeps dragged subtitle inside the frame", () => {
   assert.deepEqual(clampSubtitlePos({ x: -1, y: 2 }), { x: 0.08, y: 0.95 });
   assert.deepEqual(clampSubtitlePos({}), { x: 0.5, y: 0.9 });
 });
+
+import {
+  segmentCount, audioChunkRanges, splitSamples,
+  frameCountForSegment, framesForChunk,
+} from "../public/utils.js";
+
+test("segmentCount for 1/2/3-minute parts of a 60-minute video", () => {
+  assert.equal(segmentCount(3600, 60), 60);
+  assert.equal(segmentCount(3600, 120), 30);
+  assert.equal(segmentCount(3600, 180), 20);
+  assert.equal(segmentCount(90, 60), 2);
+  assert.equal(segmentCount(90, 120), 1);
+  assert.equal(segmentCount(0, 60), 1);
+  assert.equal(segmentCount(3600, 0), 60); // falls back to 60s parts
+});
+
+test("audioChunkRanges splits 2/3-minute parts into <=55s chunks", () => {
+  assert.deepEqual(audioChunkRanges(55, 55), [{ start: 0, end: 55, duration: 55 }]);
+  assert.deepEqual(
+    audioChunkRanges(120, 55).map((r) => r.duration),
+    [55, 55, 10],
+  );
+  assert.deepEqual(
+    audioChunkRanges(180, 55).map((r) => r.duration),
+    [55, 55, 55, 15],
+  );
+  const ranges = audioChunkRanges(180, 55);
+  assert.equal(ranges[1].start, 55);
+  assert.equal(ranges.at(-1).end, 180);
+  assert.deepEqual(audioChunkRanges(0, 55), []);
+});
+
+test("splitSamples chunks align with audioChunkRanges", () => {
+  const sampleRate = 16000;
+  const samples = new Float32Array(120 * sampleRate);
+  const chunks = splitSamples(samples, sampleRate, 55);
+  assert.equal(chunks.length, 3);
+  assert.deepEqual(chunks.map((c) => c.duration), [55, 55, 10]);
+  assert.deepEqual(
+    chunks.map((c) => c.samples.length),
+    [55 * sampleRate, 55 * sampleRate, 10 * sampleRate],
+  );
+  assert.equal(
+    chunks.reduce((sum, c) => sum + c.samples.length, 0),
+    samples.length,
+  );
+  assert.deepEqual(splitSamples(new Float32Array(0), sampleRate, 55), []);
+});
+
+test("frameCountForSegment scales with part length, capped at 16", () => {
+  assert.equal(frameCountForSegment(60), 8);
+  assert.equal(frameCountForSegment(120), 16);
+  assert.equal(frameCountForSegment(180), 16);
+  assert.equal(frameCountForSegment(10), 2);
+});
+
+test("framesForChunk distributes frames by timestamp", () => {
+  const frames = [{ at: 10 }, { at: 54.9 }, { at: 55 }, { at: 119 }];
+  assert.deepEqual(
+    framesForChunk(frames, { start: 0, end: 55 }).map((f) => f.at),
+    [10, 54.9],
+  );
+  assert.deepEqual(
+    framesForChunk(frames, { start: 55, end: 110 }).map((f) => f.at),
+    [55],
+  );
+  assert.deepEqual(framesForChunk(frames, { start: 110, end: 120 }).map((f) => f.at), [119]);
+});

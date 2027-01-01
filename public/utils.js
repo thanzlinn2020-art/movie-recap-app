@@ -348,6 +348,62 @@ export function clampSubtitlePos(pos) {
   };
 }
 
+/** Number of parts a video of `duration` seconds makes at `segmentSeconds` each. */
+export function segmentCount(duration, segmentSeconds) {
+  const d = Number(duration) || 0;
+  const len = Number(segmentSeconds) || 60;
+  if (d <= 0 || len <= 0) return 1;
+  return Math.max(1, Math.ceil(d / len));
+}
+
+/**
+ * Split a segment duration into consecutive audio chunk ranges of at most
+ * `maxChunkSeconds` each, so each WAV upload stays under the server body cap.
+ * Returns [{ start, end, duration }] in seconds, relative to the segment.
+ */
+export function audioChunkRanges(duration, maxChunkSeconds = 55) {
+  const d = Number(duration) || 0;
+  const max = Number(maxChunkSeconds) || 55;
+  if (d <= 0 || max <= 0) return [];
+  const ranges = [];
+  for (let start = 0; start < d; start += max) {
+    const end = Math.min(d, start + max);
+    ranges.push({ start, end, duration: end - start });
+  }
+  return ranges;
+}
+
+/**
+ * Split rendered mono samples into chunk views of at most
+ * `maxChunkSeconds` each (same boundaries as audioChunkRanges).
+ */
+export function splitSamples(samples, sampleRate, maxChunkSeconds = 55) {
+  if (!samples?.length || !sampleRate) return [];
+  const duration = samples.length / sampleRate;
+  return audioChunkRanges(duration, maxChunkSeconds).map((range) => ({
+    ...range,
+    samples: samples.subarray(
+      Math.floor(range.start * sampleRate),
+      Math.min(samples.length, Math.ceil(range.end * sampleRate)),
+    ),
+  }));
+}
+
+/** Still frames to extract for a segment: ~8 per minute, capped at 16. */
+export function frameCountForSegment(duration) {
+  const d = Number(duration) || 0;
+  if (d <= 60) return clamp(Math.round(d / 5), 1, 8);
+  return clamp(Math.ceil(d / 60) * 8, 1, 16);
+}
+
+/** Frames whose timestamp falls inside an audio chunk range. */
+export function framesForChunk(frames, range) {
+  if (!Array.isArray(frames) || !range) return [];
+  return frames.filter(
+    (f) => Number(f?.at) >= range.start && Number(f?.at) < range.end,
+  );
+}
+
 /**
  * Concatenate same-format MP3 buffers by byte concatenation. MP3 is a frame
  * stream, so joining complete same-format files this way plays correctly in
