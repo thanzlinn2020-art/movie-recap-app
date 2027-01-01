@@ -206,12 +206,33 @@ export function extractInlineImage(data) {
 
 let imageCallCounter = 0;
 
+// When every key returns 429/403 for an image model, that model's image
+// quota is exhausted (common on Gemini's free tier). Remember that briefly
+// in this warm serverless instance so following thumbnail requests skip the
+// doomed Gemini image calls and go straight to the Pollinations fallback,
+// instead of spending time (and log noise) re-proving the quota is gone.
+// Override with GEMINI_IMAGE_QUOTA_COOLDOWN_MS (0 disables the cooldown).
+const imageQuotaCooldownUntil = new Map();
+const DEFAULT_IMAGE_QUOTA_COOLDOWN_MS = 15 * 60 * 1000;
+
+export function resetThumbnailImageQuotaCooldown() {
+  imageQuotaCooldownUntil.clear();
+}
+
+function imageQuotaCooldownMs() {
+  const raw = Number(process.env.GEMINI_IMAGE_QUOTA_COOLDOWN_MS);
+  if (!Number.isFinite(raw) || raw < 0) return DEFAULT_IMAGE_QUOTA_COOLDOWN_MS;
+  return Math.min(raw, 60 * 60 * 1000);
+}
+
 /**
  * Gemini image generation with key rotation (429/403 → next key) and model
  * fallback (5xx/404/timeout/network → next model). Returns {image, modelUsed}
  * or throws an error with .status set to the last upstream status (0 = network).
  */
-export async function generateThumbnailImage({ frame, aspect, style, deadline, perAttemptMs = 40000 }) {
+export async function generateThumbnailImage({
+  frame, aspect, style, deadline, perAttemptMs = 40000, nowMs = Date.now(),
+}) {
   const keys = getGeminiKeys();
   if (!keys.length) {
     const err = new Error("missing-key");
@@ -237,10 +258,21 @@ export async function generateThumbnailImage({ frame, aspect, style, deadline, p
   }
   parts.push({ text: prompt });
 
+  const availableModels = models.filter(
+    (model) => (imageQuotaCooldownUntil.get(model) || 0) <= nowMs,
+  );
+  if (!availableModels.length) {
+    const err = new Error("image-quota-cooldown");
+    err.code = "IMAGE_QUOTA_COOLDOWN";
+    err.status = 429;
+    throw err;
+  }
+
   const start = imageCallCounter++ % keys.length;
   let lastStatus = 0;
   outer:
-  for (const model of models) {
+  for (const model of availableModels) {
+    let quotaFailures = 0;
     for (let attempt = 0; attempt < keys.length; attempt++) {
       const remaining = deadline - Date.now();
       if (remaining < 5000) break outer;
@@ -277,7 +309,10 @@ export async function generateThumbnailImage({ frame, aspect, style, deadline, p
       if (response.ok) {
         const data = await response.json().catch(() => null);
         const image = extractInlineImage(data);
-        if (image) return { image, modelUsed: model, provider: "gemini" };
+        if (image) {
+          imageQuotaCooldownUntil.delete(model);
+          return { image, modelUsed: model, provider: "gemini" };
+        }
         console.error("Gemini image response had no image, model", model, "key index", index);
         lastStatus = 502;
         break; // next model
@@ -288,9 +323,16 @@ export async function generateThumbnailImage({ frame, aspect, style, deadline, p
         "model", model, "key index", index,
       );
       lastStatus = response.status;
-      if (response.status === 429 || response.status === 403) continue; // next key
+      if (response.status === 429 || response.status === 403) {
+        quotaFailures++;
+        continue; // next key
+      }
       if (response.status >= 500 || response.status === 404) break; // next model
       break outer; // other 4xx: retrying won't fix it
+    }
+    if (quotaFailures === keys.length) {
+      const cooldownMs = imageQuotaCooldownMs();
+      if (cooldownMs > 0) imageQuotaCooldownUntil.set(model, nowMs + cooldownMs);
     }
   }
   const err = new Error("image-upstream");
@@ -407,8 +449,9 @@ export default async function handler(req, res) {
     titlesNote = TITLES_FALLBACK_NOTE;
   }
 
-  // ---- Step 2: background image — Gemini first (429s fail fast), then
-  // the free Pollinations service with only the English scene description.
+  // ---- Step 2: background image — Gemini first (429s fail fast, and a
+  // quota-exhausted model is skipped during its cooldown), then the free
+  // Pollinations service with only the English scene description.
   let image = null;
   let imageError = null;
   let imageModel = null;

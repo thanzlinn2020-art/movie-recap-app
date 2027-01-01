@@ -69,7 +69,8 @@ test("callGemini falls back to next model on 503", async () => {
 
 import thumbnailHandler, {
   parseThumbnailTitles, parseThumbnailReply, fallbackTitlesFromScript,
-  buildPollinationsPrompt, extractInlineImage,
+  buildPollinationsPrompt, extractInlineImage, generateThumbnailImage,
+  resetThumbnailImageQuotaCooldown,
 } from "../api/thumbnail.js";
 
 test("parseThumbnailTitles parses JSON array, cleans and caps titles", () => {
@@ -141,6 +142,7 @@ test("thumbnail handler returns titles + imageError when Gemini quota and Pollin
   const oldFetch = globalThis.fetch;
   const oldKey = process.env.GEMINI_API_KEY;
   process.env.GEMINI_API_KEY = "test-key-not-real";
+  resetThumbnailImageQuotaCooldown();
   globalThis.fetch = async (url) => {
     if (String(url).includes("pollinations")) return { ok: false, status: 500, headers: { get: () => "text/plain" } };
     if (String(url).includes(":generateContent")) return { ok: false, status: 429 };
@@ -174,6 +176,7 @@ test("thumbnail handler returns AI image on success", async () => {
   const oldFetch = globalThis.fetch;
   const oldKey = process.env.GEMINI_API_KEY;
   process.env.GEMINI_API_KEY = "test-key-not-real";
+  resetThumbnailImageQuotaCooldown();
   let imageBody = null;
   globalThis.fetch = async (url, opts) => {
     if (String(url).includes(":generateContent")) {
@@ -354,6 +357,7 @@ test("thumbnail handler falls back to Pollinations when Gemini image quota fails
   const oldFetch = globalThis.fetch;
   const oldKey = process.env.GEMINI_API_KEY;
   process.env.GEMINI_API_KEY = "test-key";
+  resetThumbnailImageQuotaCooldown();
   const capture = {};
   const pollinations = pollinationsOk(capture);
   globalThis.fetch = async (url, opts) => {
@@ -395,6 +399,7 @@ test("thumbnail handler returns image + fallback titles when titles call fails",
   const oldFetch = globalThis.fetch;
   const oldKey = process.env.GEMINI_API_KEY;
   process.env.GEMINI_API_KEY = "test-key";
+  resetThumbnailImageQuotaCooldown();
   const capture = {};
   const pollinations = pollinationsOk(capture);
   globalThis.fetch = async (url, opts) => {
@@ -418,6 +423,49 @@ test("thumbnail handler returns image + fallback titles when titles call fails",
     assert.match(data.titlesNote, /ခေါင်းစဉ်/);
     assert.match(capture.url, /width=720&height=1280/);
   } finally {
+    globalThis.fetch = oldFetch;
+    if (oldKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = oldKey;
+  }
+});
+
+
+test("Gemini image quota cooldown skips repeat 429 calls until it expires", async () => {
+  const oldFetch = globalThis.fetch;
+  const oldKey = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = "test-key";
+  resetThumbnailImageQuotaCooldown();
+  let imageCalls = 0;
+  globalThis.fetch = async () => {
+    imageCalls++;
+    return { ok: false, status: 429 };
+  };
+  const args = {
+    frame: null, aspect: "16:9", style: "excite",
+    deadline: Date.now() + 60000,
+  };
+  try {
+    // First request tries both image models once (one key), both quota-fail.
+    await assert.rejects(
+      generateThumbnailImage({ ...args, nowMs: 1000000 }),
+      (err) => err.status === 429,
+    );
+    assert.equal(imageCalls, 2);
+    // During the cooldown the next request makes no Gemini image calls at
+    // all, so the handler can go straight to the Pollinations fallback.
+    await assert.rejects(
+      generateThumbnailImage({ ...args, nowMs: 1000000 + 60000 }),
+      (err) => err.code === "IMAGE_QUOTA_COOLDOWN" && err.status === 429,
+    );
+    assert.equal(imageCalls, 2);
+    // After the cooldown expires, Gemini is tried again.
+    await assert.rejects(
+      generateThumbnailImage({ ...args, nowMs: 1000000 + 16 * 60 * 1000 }),
+      (err) => err.status === 429,
+    );
+    assert.equal(imageCalls, 4);
+  } finally {
+    resetThumbnailImageQuotaCooldown();
     globalThis.fetch = oldFetch;
     if (oldKey === undefined) delete process.env.GEMINI_API_KEY;
     else process.env.GEMINI_API_KEY = oldKey;
