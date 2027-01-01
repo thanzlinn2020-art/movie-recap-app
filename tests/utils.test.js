@@ -293,7 +293,7 @@ test("isSupportedFontFile accepts font extensions only", () => {
 
 import {
   cueTimelineFromChunks, scaleCues, applyCueOffset,
-  alignCuesToWords, buildSrtFromCues, normalizeAlignChars,
+  alignCuesToWords, buildSrtFromCues, normalizeAlignChars, speechBounds,
 } from "../public/utils.js";
 
 test("cueTimelineFromChunks anchors cues to real chunk durations", () => {
@@ -496,4 +496,27 @@ test("computeFraming zoom and pan clamp to the slack/overflow", () => {
   assert.equal(fitUp.fg.dy, 0);
   // Unknown mode falls back to crop.
   assert.equal(computeFraming(1920, 1080, 720, 1280, "nope").mode, "crop");
+});
+
+
+test("speechBounds ignores leading and trailing silence", () => {
+  const rate = 1000;
+  const samples = new Float32Array(3000); // 3 s
+  for (let i = 500; i < 2500; i++) samples[i] = 0.5; // speech 0.5s..2.5s
+  const bounds = speechBounds(samples, rate);
+  assert.ok(Math.abs(bounds.start - 0.5) < 0.05, bounds.start);
+  assert.ok(Math.abs(bounds.end - 2.5) < 0.05, bounds.end);
+  assert.equal(speechBounds(new Float32Array(1000), rate), null);
+  assert.equal(speechBounds(null, rate), null);
+});
+
+test("cueTimelineFromChunks keeps cues inside measured speech bounds", () => {
+  const cues = cueTimelineFromChunks([
+    { text: "ပထမ စာကြောင်း။ ဒုတိယ စာကြောင်း။", duration: 5, speechStart: 0.5, speechEnd: 4.5 },
+    { text: "တတိယ စာကြောင်း။", duration: 5, speechStart: 0.25, speechEnd: 4 },
+  ]);
+  assert.equal(cues[0].start, 0.5);
+  assert.equal(cues[1].end, 4.5);
+  assert.equal(cues[2].start, 5.25);
+  assert.equal(cues[2].end, 9);
 });

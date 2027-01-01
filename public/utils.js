@@ -130,10 +130,22 @@ export function cueTimelineFromChunks(chunks) {
       duration = estimateNarrationSeconds(text);
     }
     if (text && duration > 0) {
-      for (const cue of cueTimeline(text, duration)) {
+      // TTS chunks carry leading/trailing silence. When the real speech
+      // bounds were measured, distribute cues inside the spoken window
+      // only — spreading them across the silence makes subtitles run
+      // progressively late within the chunk.
+      let speechStart = Number(chunk?.speechStart);
+      let speechEnd = Number(chunk?.speechEnd);
+      if (!Number.isFinite(speechStart) || speechStart < 0 || speechStart >= duration) {
+        speechStart = 0;
+      }
+      if (!Number.isFinite(speechEnd) || speechEnd <= speechStart || speechEnd > duration) {
+        speechEnd = duration;
+      }
+      for (const cue of cueTimeline(text, speechEnd - speechStart)) {
         cues.push({
-          start: chunkStart + cue.start,
-          end: chunkStart + cue.end,
+          start: chunkStart + speechStart + cue.start,
+          end: chunkStart + speechStart + cue.end,
           text: cue.text,
         });
       }
@@ -841,4 +853,44 @@ export function computeFraming(srcW, srcH, outW, outH, mode = "crop", zoom = 1, 
   const source = { x: sx, y: sy, w: Math.max(0, ex - sx), h: Math.max(0, ey - sy) };
 
   return { mode: m, zoom: z, panX: px, panY: py, bg, fg, source };
+}
+
+/**
+ * Find where speech actually starts/ends in decoded samples, ignoring
+ * leading/trailing silence. Returns { start, end } in seconds, or null
+ * when nothing rises above the noise threshold. Uses 20 ms RMS windows
+ * with a threshold relative to the loudest window.
+ */
+export function speechBounds(samples, sampleRate) {
+  if (!samples?.length || !(sampleRate > 0)) return null;
+  const win = Math.max(1, Math.round(sampleRate * 0.02));
+  const windows = Math.floor(samples.length / win);
+  if (!windows) return null;
+  const rms = new Float32Array(windows);
+  let peak = 0;
+  for (let w = 0; w < windows; w++) {
+    let sum = 0;
+    const base = w * win;
+    for (let i = 0; i < win; i++) {
+      const v = samples[base + i] || 0;
+      sum += v * v;
+    }
+    rms[w] = Math.sqrt(sum / win);
+    if (rms[w] > peak) peak = rms[w];
+  }
+  if (peak <= 0) return null;
+  const threshold = Math.max(0.004, peak * 0.06);
+  let first = -1;
+  let last = -1;
+  for (let w = 0; w < windows; w++) {
+    if (rms[w] >= threshold) {
+      if (first < 0) first = w;
+      last = w;
+    }
+  }
+  if (first < 0) return null;
+  return {
+    start: (first * win) / sampleRate,
+    end: Math.min(samples.length, (last + 1) * win) / sampleRate,
+  };
 }

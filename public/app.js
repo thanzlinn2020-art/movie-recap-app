@@ -4,7 +4,7 @@ import {
   estimateNarrationSeconds, encodeWav, bytesToBase64, clamp,
   splitTextChunks, concatAudioBlobs, FILTERS,
   effectiveDuration, appliedPlaybackRate, autoFitSpeed, clampSubtitlePos,
-  segmentCount, audioChunkRanges, splitSamples, frameCountForSegment,
+  segmentCount, audioChunkRanges, splitSamples, frameCountForSegment, speechBounds,
   framesForChunk, snapSubtitlePos, fontFamilyFromFileName, isSupportedFontFile,
   createLatestToken, computeFraming, outputSizeForAspect,
   FRAMING_ASPECTS, FRAMING_MODES,
@@ -20,9 +20,9 @@ const AUDIO_CHUNK_SECONDS = 55; // max WAV chunk sent per AI request (body cap)
 const MAX_TRANSCRIPT_CHARS = 40000;
 const MAX_NARRATION_BYTES = 100 * 1024 * 1024;
 const MAX_SCRIPT_CHARS = 16000;
-// Small TTS chunks (~20 s of speech each): subtitle cues anchor to each
+// Small TTS chunks (~10 s of speech each): subtitle cues anchor to each
 // chunk's real duration, so timing drift cannot accumulate past one chunk.
-const TTS_CHUNK_CHARS = 260;
+const TTS_CHUNK_CHARS = 150;
 const MAX_PAYLOAD_CHARS = 3_700_000; // safely under Vercel's 4.5 MB body cap
 
 const state = {
@@ -1092,6 +1092,44 @@ async function setNarration(blob, { isAi, name, bakedSpeed = 1, label = null, ch
   refreshTimingInfo();
 }
 
+async function measureChunkSpeech(blob) {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) throw new Error("no-audiocontext");
+    const ctx = new AudioCtx();
+    let decoded;
+    try {
+      decoded = await ctx.decodeAudioData(await blob.arrayBuffer());
+    } finally {
+      ctx.close().catch(() => {});
+    }
+    const duration = decoded.duration;
+    // Mix channels by max absolute value so quiet-channel speech counts.
+    const channels = [];
+    for (let c = 0; c < decoded.numberOfChannels; c++) {
+      channels.push(decoded.getChannelData(c));
+    }
+    let samples = channels[0];
+    if (channels.length > 1) {
+      samples = new Float32Array(decoded.length);
+      for (let i = 0; i < decoded.length; i++) {
+        let v = 0;
+        for (const ch of channels) v = Math.max(v, Math.abs(ch[i] || 0));
+        samples[i] = v;
+      }
+    }
+    const bounds = speechBounds(samples, decoded.sampleRate);
+    return bounds
+      ? { duration, speechStart: bounds.start, speechEnd: bounds.end }
+      : { duration };
+  } catch {
+    const url = URL.createObjectURL(blob);
+    const duration = await loadAudioDuration(url);
+    URL.revokeObjectURL(url);
+    return { duration };
+  }
+}
+
 $("generateTtsBtn").addEventListener("click", async () => {
   const text = $("scriptText").value.trim();
   if (!text || !$("ttsConsent").checked) return;
@@ -1131,11 +1169,10 @@ $("generateTtsBtn").addEventListener("click", async () => {
       }
       const chunkBlob = await response.blob();
       blobs.push(chunkBlob);
-      // Exact decoded duration of this chunk anchors its subtitle cues.
-      const chunkUrl = URL.createObjectURL(chunkBlob);
-      const chunkDuration = await loadAudioDuration(chunkUrl);
-      URL.revokeObjectURL(chunkUrl);
-      chunkMeta.push({ text: chunks[i], duration: chunkDuration });
+      // Exact decoded duration + measured speech bounds of this chunk
+      // anchor its subtitle cues (silence at the edges excluded).
+      const measured = await measureChunkSpeech(chunkBlob);
+      chunkMeta.push({ text: chunks[i], ...measured });
     }
     const usableChunks = chunkMeta.every((c) => c.duration > 0) ? chunkMeta : null;
     const blob = await concatAudioBlobs(blobs);
