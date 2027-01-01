@@ -2357,7 +2357,7 @@ async function exportVideo() {
   if (state.narrationBlob && effNarration > videoDurationOut + 0.25) {
     const extend = confirm(
       `ဇာတ်လမ်းပြောအသံ (${formatDuration(effNarration)}, အမြန်နှုန်း ${currentSpeed().toFixed(2)}×) က ဖြတ်ထားတဲ့ ဗီဒီယို (${formatDuration(videoDurationOut)}) ထက် ရှည်နေပါတယ်။\n\n` +
-      "အသံကို မဖြတ်ဘဲ နောက်ဆုံးပုံကို ရပ်ထားပြီး အသံဆုံးတဲ့အထိ ဆက်ထုတ်မလား။\n" +
+      "အသံကို မဖြတ်ဘဲ နောက်ဆုံးပုံကို ရပ်ထားပြီး (ဗီဒီယိုပုံ ရပ်နေပါမယ်) အသံဆုံးတဲ့အထိ ဆက်ထုတ်မလား။\n" +
       "မလုပ်ချင်ရင် Cancel နှိပ်ပြီး ဖြတ်ချိန် ပြင်ပေးပါ။",
     );
     if (!extend) {
@@ -2523,11 +2523,33 @@ async function exportVideo() {
     video.playbackRate = videoRate;
     await video.play();
 
+    // Stall watchdog: if the source video stops advancing well before the
+    // trim end (decoder stall on the phone), try to resume it; if it stays
+    // frozen, abort with a clear error instead of silently producing a
+    // long frozen-frame video with only subtitles moving.
+    let exportStalled = false;
+    let lastVideoTime = video.currentTime;
+    let lastAdvanceElapsed = 0;
+    let lastResumeTry = 0;
     await new Promise((resolve) => {
       const tick = () => {
         const elapsed = actx.currentTime - startAt;
         if (state.exportCancelled || elapsed >= renderDuration) { resolve(); return; }
         if (!video.paused && video.currentTime >= state.segmentStart + trimEnd) video.pause();
+        const beforeTrimEnd = video.currentTime < state.segmentStart + trimEnd - 0.3;
+        if (beforeTrimEnd && elapsed > 1) {
+          if (video.currentTime > lastVideoTime + 0.05) {
+            lastVideoTime = video.currentTime;
+            lastAdvanceElapsed = elapsed;
+          } else if (elapsed - lastAdvanceElapsed > 6) {
+            exportStalled = true;
+            resolve();
+            return;
+          } else if (video.paused && elapsed - lastResumeTry > 2) {
+            lastResumeTry = elapsed;
+            video.play().catch(() => {});
+          }
+        }
         // Freeze-frame extension: video is paused past trimEnd, this same
         // framed draw keeps rendering the last frame with full framing.
         drawFramedFrame(ctx, video, W, H, framing, filterCss, flip);
@@ -2551,6 +2573,16 @@ async function exportVideo() {
     if (state.exportCancelled) {
       cleanup();
       showStatus("ထုတ်နေတာ ရပ်လိုက်ပါပြီ။ ထပ်ထုတ်ချင်ရင် ခလုတ် ထပ်နှိပ်ပါ။", "info");
+      return;
+    }
+    if (exportStalled) {
+      cleanup();
+      showStatus(
+        "ဗီဒီယိုပုံ ရပ်သွားလို့ ထုတ်တာ ရပ်လိုက်ပါပြီ။ " +
+        "ဖြတ်မယ့် အချိန် (စမယ့်/ဆုံးမယ့် စက္ကန့်) ကို စစ်ပြီး ထပ်ထုတ်ကြည့်ပါ။ " +
+        "စာသားနဲ့ အသံ မပျောက်ပါဘူး။",
+        "error",
+      );
       return;
     }
     const actualMime = recorder.mimeType || mimeType;
