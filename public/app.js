@@ -469,9 +469,25 @@ $("copyScriptBtn").addEventListener("click", async () => {
 
 function seekVideo(video, time) {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("seek-timeout")), 6000);
-    video.onseeked = () => { clearTimeout(timer); resolve(); };
-    video.onerror = () => { clearTimeout(timer); reject(new Error("seek-error")); };
+    // Already there with a frame ready: setting currentTime again may not
+    // fire "seeked" at all, which used to hang until the timeout.
+    if (Math.abs(video.currentTime - time) < 0.05 && video.readyState >= 2) {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error("seek-timeout"));
+    }, 10000);
+    const onSeeked = () => { cleanup(); resolve(); };
+    const onError = () => { cleanup(); reject(new Error("seek-error")); };
+    const cleanup = () => {
+      clearTimeout(timer);
+      video.removeEventListener("seeked", onSeeked);
+      video.removeEventListener("error", onError);
+    };
+    video.addEventListener("seeked", onSeeked);
+    video.addEventListener("error", onError);
     video.currentTime = time;
   });
 }
@@ -1434,7 +1450,13 @@ function setupEditStep() {
     ? `${partLabel()} / စုစုပေါင်း ${totalSegments()} ပိုင်း · မူရင်းဗီဒီယိုရဲ့ ${formatDuration(state.segmentStart)}–${formatDuration(state.segmentEnd)}`
     : "";
   if (state.videoFile && Math.abs(video.currentTime - state.segmentStart) > 0.5) {
-    try { video.currentTime = state.segmentStart; } catch { /* metadata not ready yet */ }
+    // Seeking before metadata loads can be dropped by the browser, leaving
+    // a black preview at the segment start; wait for metadata first.
+    const seekToSegmentStart = () => {
+      try { video.currentTime = state.segmentStart; } catch { /* ignore */ }
+    };
+    if (video.readyState >= 1) seekToSegmentStart();
+    else video.addEventListener("loadedmetadata", seekToSegmentStart, { once: true });
   }
   applyFilterPreview();
   applyFlipPreview();
@@ -1946,8 +1968,18 @@ $("playTrimBtn").addEventListener("click", async () => {
   if (!video.paused) { video.pause(); return; }
   const { start } = trimValues();
   video.volume = Number($("originalVolume").value) / 100;
-  video.currentTime = state.segmentStart + start;
-  try { await video.play(); } catch { showStatus("ဗီဒီယို ဖွင့်လို့မရပါဘူး။ ထပ်နှိပ်ကြည့်ပါ။", "error"); }
+  // Wait for the seek to the segment start to finish before playing:
+  // calling play() mid-seek on Android Chrome rejects and the preview
+  // stays black, especially for later segments (e.g. starting at 3:00).
+  try { await seekVideo(video, state.segmentStart + start); } catch { /* try playing anyway */ }
+  try {
+    await video.play();
+  } catch {
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    try { await video.play(); } catch {
+      showStatus("ဗီဒီယို ဖွင့်လို့မရပါဘူး။ ထပ်နှိပ်ကြည့်ပါ။", "error");
+    }
+  }
 });
 $("editVideo").addEventListener("timeupdate", () => {
   const video = $("editVideo");
