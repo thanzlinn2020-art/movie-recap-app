@@ -2063,6 +2063,7 @@ $("playTrimBtn").addEventListener("click", async () => {
   if (!video.paused) { video.pause(); return; }
   const { start } = trimValues();
   video.volume = Number($("originalVolume").value) / 100;
+  video.playbackRate = $("videoSpeedSync")?.checked ? currentSpeed() : 1;
   // Wait for the seek to the segment start to finish before playing:
   // calling play() mid-seek on Android Chrome rejects and the preview
   // stays black, especially for later segments (e.g. starting at 3:00).
@@ -2339,11 +2340,23 @@ async function exportVideo() {
     showStatus("ဖြတ်မယ့် အချိန် မမှန်ပါဘူး။ ဆုံးချိန်က စချိန်ထက် နောက်ကျရပါမယ်။", "error");
     return;
   }
-  const effNarration = narrationEffectiveDuration();
-  let renderDuration = trimDuration;
-  if (state.narrationBlob && effNarration > trimDuration + 0.25) {
+  // Video speed follows the narration speed (when enabled) so scenes,
+  // voice and subtitles stay locked together: speeding only the voice
+  // makes it run ahead of the actors, speeding both keeps sync.
+  const videoRate = $("videoSpeedSync")?.checked ? currentSpeed() : 1;
+  const videoDurationOut = trimDuration / videoRate;
+  const effNarrationRaw = narrationEffectiveDuration();
+  const effNarration = state.narrationSegments?.length
+    ? (() => {
+        const factor = state.narrationBakedSpeed / currentSpeed();
+        const last = state.narrationSegments[state.narrationSegments.length - 1];
+        return (last.start - trimStart) / videoRate + (last.duration || 0) * factor;
+      })()
+    : effNarrationRaw;
+  let renderDuration = videoDurationOut;
+  if (state.narrationBlob && effNarration > videoDurationOut + 0.25) {
     const extend = confirm(
-      `ဇာတ်လမ်းပြောအသံ (${formatDuration(effNarration)}, အမြန်နှုန်း ${currentSpeed().toFixed(2)}×) က ဖြတ်ထားတဲ့ ဗီဒီယို (${formatDuration(trimDuration)}) ထက် ရှည်နေပါတယ်။\n\n` +
+      `ဇာတ်လမ်းပြောအသံ (${formatDuration(effNarration)}, အမြန်နှုန်း ${currentSpeed().toFixed(2)}×) က ဖြတ်ထားတဲ့ ဗီဒီယို (${formatDuration(videoDurationOut)}) ထက် ရှည်နေပါတယ်။\n\n` +
       "အသံကို မဖြတ်ဘဲ နောက်ဆုံးပုံကို ရပ်ထားပြီး အသံဆုံးတဲ့အထိ ဆက်ထုတ်မလား။\n" +
       "မလုပ်ချင်ရင် Cancel နှိပ်ပြီး ဖြတ်ချိန် ပြင်ပေးပါ။",
     );
@@ -2359,11 +2372,22 @@ async function exportVideo() {
   // Same cue list + origin as SRT/preview: t=0 is the narration start.
   // Without narration, cues spread across the trimmed clip instead.
   const timedScript = parseTimedScript(script);
-  const timeline = !burn
+  const cueResult = burn && (state.narrationBlob || timedScript)
+    ? currentCues()
+    : null;
+  let timeline = !burn
     ? []
-    : state.narrationBlob || timedScript
-      ? currentCues().cues
+    : cueResult
+      ? cueResult.cues
       : applyCueOffset(cueTimeline(script, trimDuration), subtitleOffset());
+  if (cueResult?.mode === "timed" && videoRate !== 1) {
+    // Scene start times compress/stretch with the video; each cue's own
+    // spoken duration stays as-is.
+    timeline = timeline.map((cue) => {
+      const start = (cue.start - trimStart) / videoRate;
+      return { start, end: start + (cue.end - cue.start), text: cue.text };
+    });
+  }
   const filterCss = currentFilterCss();
   const flip = state.flip;
   const subStyle = subtitleStyle();
@@ -2475,7 +2499,7 @@ async function exportVideo() {
       // Each segment starts on its scene; gaps stay silent (original
       // audio only), so voice/subtitles cannot drift into other scenes.
       for (const seg of narrationSegmentBuffers) {
-        const when = startAt + (seg.start - trimStart);
+        const when = startAt + (seg.start - trimStart) / videoRate;
         const src = actx.createBufferSource();
         src.buffer = seg.buffer;
         src.playbackRate.value = narrationRate;
@@ -2496,7 +2520,7 @@ async function exportVideo() {
       narrationSource.connect(narrationGain);
       narrationSource.start(startAt);
     }
-    video.playbackRate = 1;
+    video.playbackRate = videoRate;
     await video.play();
 
     await new Promise((resolve) => {
