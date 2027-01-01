@@ -24,7 +24,9 @@ const PROMPTS = {
     "You are a Burmese movie-recap narrator writing a short voiceover script.",
     "The input contains still frames from a short video clip and, when available, its audio track.",
     "Write a short, engaging Burmese narration (Myanmar Unicode) based ONLY on what can be seen in the frames or heard in the audio.",
-    "Do NOT invent plot details, character names, places, motives, or events that are not observable. If something is unclear, describe only what is visible.",
+    "The frames are in chronological order and each is labelled with its time from the segment start. Narrate strictly in that order: each line must describe the people and action on screen at that point in the clip, covering the beginning, middle and end evenly.",
+    "Never mention an event, place or character before they appear, and never move something that happens later to an earlier line. The narration is played over the video in sequence, so a line that describes a later scene while an earlier scene is showing is wrong.",
+    "Refer to each character consistently by their visible appearance (for example clothing or hair) so the viewer can tell who is who. Do NOT invent character names, relationships, places, motives, or events that are not observable. If something is unclear, describe only what is visible.",
     "Keep it brief enough to read aloud within the clip length, in short lines suitable for subtitles.",
     "Output ONLY the Burmese narration text. No markdown, no headings, no explanations.",
   ].join("\n"),
@@ -44,7 +46,9 @@ const TRANSCRIPT_PROMPTS = {
     "You are a Burmese movie-recap narrator writing a short voiceover script.",
     "Below is a speech-to-text transcript of a short video clip, plus still frames from the clip.",
     "Write a short, engaging Burmese narration (Myanmar Unicode) based ONLY on the transcript and what can be seen in the frames.",
-    "Do NOT invent plot details, character names, places, motives, or events that are not in the transcript or frames.",
+    "The frames are in chronological order and each is labelled with its time from the segment start, and the transcript follows the dialogue order. Narrate strictly in that order: each line must describe the people and action on screen at that point in the clip, covering the beginning, middle and end evenly.",
+    "Never mention an event, place or character before they appear, and never move dialogue or an event that happens later to an earlier line. The narration is played over the video in sequence, so a line that describes a later scene while an earlier scene is showing is wrong.",
+    "Refer to each character consistently by their visible appearance (for example clothing or hair) so the viewer can tell who is who. Do NOT invent character names, relationships, places, motives, or events that are not in the transcript or frames.",
     "Keep it brief enough to read aloud within the clip length, in short lines suitable for subtitles.",
     "Output ONLY the Burmese narration text. No markdown, no headings, no explanations.",
   ].join("\n"),
@@ -110,6 +114,15 @@ export default async function handler(req, res) {
     });
   }
   for (const frame of frames) {
+    const at = Number(frame.at);
+    if (Number.isFinite(at) && at >= 0 && at <= 3600) {
+      const m = Math.floor(at / 60);
+      const sec = String(Math.floor(at % 60)).padStart(2, "0");
+      content.push({
+        type: "text",
+        text: `[Frame at ${m}:${sec} from the segment start]`,
+      });
+    }
     content.push({ type: "image", data: frame.data, mime_type: frame.mimeType });
   }
   if (audio) {

@@ -517,3 +517,49 @@ test("callGemini skips a model that just returned 503 on the next request", asyn
     else process.env.GEMINI_API_KEY = oldKey;
   }
 });
+
+
+import scriptHandler from "../api/script.js";
+
+test("script handler labels frames with timestamps and asks for chronological narration", async () => {
+  const oldFetch = globalThis.fetch;
+  const oldKey = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = "test-key";
+  let sentBody = null;
+  globalThis.fetch = async (url, opts) => {
+    sentBody = JSON.parse(opts.body);
+    return {
+      ok: true, status: 200,
+      json: async () => ({ steps: [{ content: [{ type: "text", text: "ဇာတ်လမ်း" }] }] }),
+    };
+  };
+  try {
+    const res = mockRes();
+    await scriptHandler({
+      method: "POST",
+      body: {
+        consent: true,
+        mode: "summary",
+        frames: [
+          { mimeType: "image/jpeg", data: "AAAA", at: 7.5 },
+          { mimeType: "image/jpeg", data: "BBBB", at: 125 },
+        ],
+        transcript: "hello",
+      },
+    }, res);
+    assert.equal(res.statusCode, 200);
+    const content = sentBody.input[0].content;
+    const texts = content.filter((c) => c.type === "text").map((c) => c.text);
+    assert.ok(texts.some((t) => t.includes("[Frame at 0:07")));
+    assert.ok(texts.some((t) => t.includes("[Frame at 2:05")));
+    assert.ok(texts[0].includes("chronological order"));
+    assert.ok(texts[0].includes("Never mention an event"));
+    // Frame labels sit immediately before their images.
+    const labelIdx = content.findIndex((c) => c.text?.includes("[Frame at 2:05"));
+    assert.equal(content[labelIdx + 1].type, "image");
+  } finally {
+    globalThis.fetch = oldFetch;
+    if (oldKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = oldKey;
+  }
+});

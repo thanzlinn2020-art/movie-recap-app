@@ -518,7 +518,8 @@ async function extractFrames() {
     if (!blob) continue;
     const bytes = new Uint8Array(await blob.arrayBuffer());
     // `at` = seconds from segment start, used to distribute frames to
-    // audio chunks; stripped before sending to the server.
+    // audio chunks and sent to the server so the script stays in sync
+    // with who/what is on screen at each point.
     frames.push({
       mimeType: "image/jpeg",
       data: bytesToBase64(bytes),
@@ -697,7 +698,9 @@ async function extractAudioChunks() {
 // server body cap. Returns null when it still does not fit.
 function fitScriptPayload(payload) {
   const frames = (payload.frames || []).map(
-    ({ mimeType, data }) => ({ mimeType, data }),
+    ({ mimeType, data, at }) => (
+      Number.isFinite(at) ? { mimeType, data, at } : { mimeType, data }
+    ),
   );
   let fitted = { ...payload, frames };
   while (JSON.stringify(fitted).length > MAX_PAYLOAD_CHARS && frames.length > 2) {
