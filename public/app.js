@@ -1,12 +1,18 @@
 import {
   formatBytes, formatDuration, buildSrt, cueTimeline,
   estimateNarrationSeconds, encodeWav, bytesToBase64, clamp,
+  splitTextChunks, concatWavBlobs,
 } from "./utils.js";
 
 const $ = (id) => document.getElementById(id);
-const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
-const MAX_VIDEO_SECONDS = 60;
-const MAX_NARRATION_BYTES = 25 * 1024 * 1024;
+const MAX_VIDEO_BYTES = Math.floor(1.5 * 1024 * 1024 * 1024);
+const WARN_VIDEO_BYTES = 200 * 1024 * 1024;
+const DECODE_AUDIO_MAX_BYTES = 150 * 1024 * 1024;
+const MAX_VIDEO_SECONDS = 60 * 60;
+const SEGMENT_SECONDS = 60;
+const MAX_NARRATION_BYTES = 100 * 1024 * 1024;
+const MAX_SCRIPT_CHARS = 10000;
+const TTS_CHUNK_CHARS = 1200;
 const MAX_PAYLOAD_CHARS = 3_700_000; // safely under Vercel's 4.5 MB body cap
 
 const FILTERS = {
@@ -23,6 +29,10 @@ const state = {
   videoDuration: 0,
   videoWidth: 0,
   videoHeight: 0,
+  segmentIndex: 0, // 0-based part number
+  segmentStart: 0,
+  segmentEnd: 0,
+  audioCaptureCancelled: false,
   narrationBlob: null,
   narrationUrl: null,
   narrationDuration: 0,
@@ -51,6 +61,68 @@ function showStatus(message, kind = "info", sticky = false) {
   }
 }
 function clearStatus() { $("status").hidden = true; }
+
+// ---------- segments (60-second parts) ----------
+function totalSegments() {
+  return Math.max(1, Math.ceil(state.videoDuration / SEGMENT_SECONDS));
+}
+function segmentLength() {
+  return Math.max(0, state.segmentEnd - state.segmentStart);
+}
+function partLabel() {
+  return `အပိုင်း ${state.segmentIndex + 1}`;
+}
+function applySegment(index) {
+  state.segmentIndex = clamp(index, 0, totalSegments() - 1);
+  state.segmentStart = state.segmentIndex * SEGMENT_SECONDS;
+  state.segmentEnd = Math.min(state.videoDuration, state.segmentStart + SEGMENT_SECONDS);
+  $("segmentInput").value = String(state.segmentIndex + 1);
+  $("segmentInput").max = String(totalSegments());
+  $("segmentInfo").textContent =
+    `${partLabel()} / စုစုပေါင်း ${totalSegments()} ပိုင်း · ` +
+    `${formatDuration(state.segmentStart)}–${formatDuration(state.segmentEnd)} ` +
+    `(ကြာချိန် ${formatDuration(segmentLength())})`;
+  $("prevSegmentBtn").disabled = state.segmentIndex <= 0;
+  $("nextSegmentBtn").disabled = state.segmentIndex >= totalSegments() - 1;
+  $("trimStart").value = "0";
+  $("trimEnd").value = String(segmentLength());
+  const preview = $("videoPreview");
+  if (preview.src) preview.currentTime = state.segmentStart;
+}
+function clearPartWork() {
+  $("scriptText").value = "";
+  if (state.narrationUrl) URL.revokeObjectURL(state.narrationUrl);
+  if (state.resultUrl) URL.revokeObjectURL(state.resultUrl);
+  state.narrationBlob = null;
+  state.narrationUrl = null;
+  state.narrationDuration = 0;
+  state.resultBlob = null;
+  state.resultUrl = null;
+  $("narrationWrap").hidden = true;
+  $("resultWrap").hidden = true;
+  refreshButtons();
+}
+function switchSegment(index) {
+  const target = clamp(index, 0, totalSegments() - 1);
+  if (target === state.segmentIndex) { applySegment(target); return; }
+  if ($("scriptText").value.trim() || state.narrationBlob || state.resultBlob) {
+    const ok = confirm(
+      `အပိုင်း ${target + 1} ကို ပြောင်းရင် လက်ရှိအပိုင်းရဲ့ စာသား၊ အသံနဲ့ ထုတ်ပြီးသား ဗီဒီယို ပျောက်သွားပါမယ်။\n` +
+      "လိုရင် အရင် ဒေါင်းလုဒ် လုပ်ထားပါ။ ပြောင်းမလား။",
+    );
+    if (!ok) { applySegment(state.segmentIndex); return; }
+    clearPartWork();
+  }
+  applySegment(target);
+  showStatus(`${partLabel()} (${formatDuration(state.segmentStart)}–${formatDuration(state.segmentEnd)}) ကို ရွေးပြီးပါပြီ။`, "ok");
+}
+$("prevSegmentBtn").addEventListener("click", () => switchSegment(state.segmentIndex - 1));
+$("nextSegmentBtn").addEventListener("click", () => switchSegment(state.segmentIndex + 1));
+$("segmentInput").addEventListener("change", () => {
+  const n = Number($("segmentInput").value);
+  if (!Number.isFinite(n) || n < 1) { applySegment(state.segmentIndex); return; }
+  switchSegment(Math.round(n) - 1);
+});
 
 // ---------- step navigation ----------
 function canGoTo(step) {
@@ -136,7 +208,7 @@ $("videoInput").addEventListener("change", async (event) => {
     return;
   }
   if (file.size > MAX_VIDEO_BYTES) {
-    showStatus(`ဖိုင်က ${formatBytes(file.size)} ရှိပြီး 50 MB ထက် ကြီးနေပါတယ်။ ပိုသေးတဲ့ ဖိုင် ရွေးပေးပါ။`, "error");
+    showStatus(`ဖိုင်က ${formatBytes(file.size)} ရှိပြီး 1.5 GB ထက် ကြီးနေပါတယ်။ ပိုသေးတဲ့ ဖိုင် ရွေးပေးပါ။`, "error");
     return;
   }
   const url = URL.createObjectURL(file);
@@ -155,7 +227,7 @@ $("videoInput").addEventListener("change", async (event) => {
   }
   if (meta.duration > MAX_VIDEO_SECONDS + 0.5) {
     URL.revokeObjectURL(url);
-    showStatus(`ဗီဒီယိုက ${formatDuration(meta.duration)} ကြာပြီး ၆၀ စက္ကန့်ထက် ရှည်နေပါတယ်။ တိုအောင် ဖြတ်ပြီးမှ ပြန်ရွေးပေးပါ။`, "error");
+    showStatus(`ဗီဒီယိုက ${formatDuration(meta.duration)} ကြာပြီး မိနစ် ၆၀ ထက် ရှည်နေပါတယ်။ တိုအောင် ဖြတ်ပြီးမှ ပြန်ရွေးပေးပါ။`, "error");
     return;
   }
   if (state.videoUrl) URL.revokeObjectURL(state.videoUrl);
@@ -165,14 +237,25 @@ $("videoInput").addEventListener("change", async (event) => {
   state.videoWidth = meta.width;
   state.videoHeight = meta.height;
   state.blurRect = null;
-  $("trimStart").value = "0";
-  $("trimEnd").value = String(meta.duration);
+  clearPartWork();
   $("resultWrap").hidden = true;
   $("videoPreview").src = url;
   $("videoInfo").textContent =
     `${file.name} · ${formatBytes(file.size)} · ကြာချိန် ${formatDuration(meta.duration)} · ${meta.width}×${meta.height}`;
   $("videoPreviewWrap").hidden = false;
-  showStatus("ဗီဒီယို ရွေးပြီးပါပြီ။ ရှေ့ဆက်နိုင်ပါပြီ။", "ok");
+  applySegment(0);
+  if (file.size > WARN_VIDEO_BYTES) {
+    showStatus(
+      `ဗီဒီယို ရွေးပြီးပါပြီ။ ဖိုင်က ${formatBytes(file.size)} ကြီးလို့ ဖုန်း memory လေးနိုင်ပါတယ်။ ` +
+      `စက္ကန့် ၆၀ စာ အပိုင်းလိုက် (${totalSegments()} ပိုင်း) လုပ်ရပါမယ်။`,
+      "info",
+    );
+  } else {
+    showStatus(
+      `ဗီဒီယို ရွေးပြီးပါပြီ။ စုစုပေါင်း ${totalSegments()} ပိုင်း ရှိပါတယ်။ လုပ်မယ့် အပိုင်း ရွေးပြီး ရှေ့ဆက်နိုင်ပါပြီ။`,
+      "ok",
+    );
+  }
   refreshButtons();
 });
 
@@ -184,6 +267,10 @@ $("removeVideoBtn").addEventListener("click", () => {
   state.videoFile = null;
   state.videoUrl = null;
   state.videoDuration = 0;
+  state.segmentIndex = 0;
+  state.segmentStart = 0;
+  state.segmentEnd = 0;
+  clearPartWork();
   $("videoPreviewWrap").hidden = true;
   refreshButtons();
 });
@@ -232,7 +319,7 @@ async function extractFrames() {
     video.onloadedmetadata = resolve;
     video.onerror = () => reject(new Error("load"));
   });
-  const duration = state.videoDuration;
+  const duration = segmentLength();
   const count = clamp(Math.round(duration / 5), 1, 8);
   const scale = Math.min(1, 640 / (video.videoWidth || 640));
   const canvas = document.createElement("canvas");
@@ -241,8 +328,8 @@ async function extractFrames() {
   const ctx = canvas.getContext("2d");
   const frames = [];
   for (let i = 0; i < count; i++) {
-    const t = ((i + 0.5) * duration) / count;
-    await seekVideo(video, Math.min(t, Math.max(0, duration - 0.05)));
+    const t = state.segmentStart + ((i + 0.5) * duration) / count;
+    await seekVideo(video, Math.min(t, Math.max(state.segmentStart, state.segmentEnd - 0.05)));
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.72));
     if (!blob) continue;
@@ -255,7 +342,8 @@ async function extractFrames() {
   return frames;
 }
 
-async function extractAudioWavBase64() {
+async function decodeSegmentAudioWavBase64() {
+  // Whole-file decode + slice. Only for files small enough for phone memory.
   const arrayBuffer = await state.videoFile.arrayBuffer();
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
   if (!AudioCtx) throw new Error("no-audiocontext");
@@ -266,13 +354,19 @@ async function extractAudioWavBase64() {
   } finally {
     ctx.close().catch(() => {});
   }
+  return renderSegmentWavBase64(decoded);
+}
+
+async function renderSegmentWavBase64(decoded, alreadySegment = false) {
   const sampleRate = 16000;
-  const length = Math.ceil(decoded.duration * sampleRate);
+  const duration = alreadySegment ? decoded.duration : segmentLength();
+  const length = Math.max(1, Math.ceil(duration * sampleRate));
   const offline = new OfflineAudioContext(1, length, sampleRate);
   const source = offline.createBufferSource();
   source.buffer = decoded;
   source.connect(offline.destination);
-  source.start();
+  if (alreadySegment) source.start(0);
+  else source.start(0, state.segmentStart, duration);
   const rendered = await offline.startRendering();
   const samples = rendered.getChannelData(0);
   let peak = 0;
@@ -283,6 +377,110 @@ async function extractAudioWavBase64() {
   return bytesToBase64(encodeWav(samples, sampleRate));
 }
 
+// Cancel button for realtime segment audio capture (created once).
+const cancelCaptureBtn = document.createElement("button");
+cancelCaptureBtn.type = "button";
+cancelCaptureBtn.className = "btn btn-ghost btn-block";
+cancelCaptureBtn.textContent = "အသံဖမ်းနေတာ ရပ်မယ်";
+cancelCaptureBtn.hidden = true;
+cancelCaptureBtn.addEventListener("click", () => { state.audioCaptureCancelled = true; });
+$("generateScriptBtn").after(cancelCaptureBtn);
+
+async function captureSegmentAudioWavBase64() {
+  // Realtime capture of just the selected segment. Used for large files
+  // where decoding the whole file would exhaust phone memory.
+  const video = document.createElement("video");
+  video.src = state.videoUrl;
+  video.playsInline = true;
+  video.preload = "auto";
+  video.style.cssText = "position:fixed;left:0;bottom:0;width:2px;height:2px;opacity:0.01;pointer-events:none";
+  document.body.appendChild(video);
+  const cleanup = () => {
+    video.pause();
+    video.removeAttribute("src");
+    video.load();
+    video.remove();
+    cancelCaptureBtn.hidden = true;
+  };
+  try {
+    await new Promise((resolve, reject) => {
+      video.onloadedmetadata = resolve;
+      video.onerror = () => reject(new Error("load"));
+    });
+    const capture = video.captureStream || video.mozCaptureStream;
+    if (!capture || !window.MediaRecorder) throw new Error("no-capture");
+    await seekVideo(video, state.segmentStart);
+    const stream = capture.call(video);
+    const audioTracks = stream.getAudioTracks();
+    if (!audioTracks.length) throw new Error("no-audio-track");
+    const mimeType = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", ""]
+      .find((m) => !m || MediaRecorder.isTypeSupported(m));
+    const recorder = new MediaRecorder(
+      new MediaStream(audioTracks),
+      mimeType ? { mimeType } : undefined,
+    );
+    const chunks = [];
+    recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+    const stopped = new Promise((resolve) => { recorder.onstop = resolve; });
+    state.audioCaptureCancelled = false;
+    cancelCaptureBtn.hidden = false;
+    recorder.start(250);
+    await video.play();
+    const duration = segmentLength();
+    const startedAt = performance.now();
+    await new Promise((resolve) => {
+      const tick = () => {
+        const elapsed = (performance.now() - startedAt) / 1000;
+        if (state.audioCaptureCancelled || elapsed >= duration ||
+            video.currentTime >= state.segmentEnd || video.ended) {
+          resolve();
+          return;
+        }
+        showStatus(
+          `${partLabel()} အသံ ဖမ်းနေပါတယ်… ${formatDuration(elapsed)} / ${formatDuration(duration)} ` +
+          "(အသံ ကြားရနိုင်ပါတယ်၊ screen ဖွင့်ထားပေးပါ)",
+          "info", true,
+        );
+        setTimeout(tick, 500);
+      };
+      tick();
+    });
+    if (recorder.state !== "inactive") recorder.stop();
+    await stopped;
+    if (state.audioCaptureCancelled) {
+      const err = new Error("အသံဖမ်းနေတာ ရပ်လိုက်ပါပြီ။");
+      err.code = "cancelled";
+      throw err;
+    }
+    const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
+    if (!blob.size) throw new Error("empty-capture");
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) throw new Error("no-audiocontext");
+    const ctx = new AudioCtx();
+    let decoded;
+    try {
+      decoded = await ctx.decodeAudioData(await blob.arrayBuffer());
+    } finally {
+      ctx.close().catch(() => {});
+    }
+    return renderSegmentWavBase64(decoded, true);
+  } finally {
+    cleanup();
+  }
+}
+
+async function extractAudioWavBase64() {
+  if (state.videoFile.size <= DECODE_AUDIO_MAX_BYTES) {
+    try {
+      return await decodeSegmentAudioWavBase64();
+    } catch (err) {
+      if (err.message === "silent") throw err;
+      // Decode failed (codec/memory): fall through to realtime capture.
+    }
+  }
+  return captureSegmentAudioWavBase64();
+}
+
 $("generateScriptBtn").addEventListener("click", async () => {
   if (!state.videoFile || !$("scriptConsent").checked) return;
   const mode = document.querySelector('input[name="scriptMode"]:checked').value;
@@ -290,14 +488,18 @@ $("generateScriptBtn").addEventListener("click", async () => {
   btn.disabled = true;
   btn.textContent = "လုပ်နေပါတယ်… ခဏစောင့်ပါ";
   try {
-    showStatus("ဗီဒီယိုထဲက ပုံတွေ ထုတ်နေပါတယ်…", "info", true);
+    showStatus(`${partLabel()} ထဲက ပုံတွေ ထုတ်နေပါတယ်…`, "info", true);
     let frames = await extractFrames();
 
     let audio = null;
     try {
-      showStatus("အသံ ထုတ်နေပါတယ်…", "info", true);
+      showStatus(`${partLabel()} အသံ ထုတ်နေပါတယ်…`, "info", true);
       audio = { mimeType: "audio/wav", data: await extractAudioWavBase64() };
-    } catch {
+    } catch (audioErr) {
+      if (audioErr.code === "cancelled") {
+        showStatus("အသံဖမ်းနေတာ ရပ်လိုက်ပါပြီ။ ခလုတ်ကို ထပ်နှိပ်ပြီး ပြန်စမ်းနိုင်ပါတယ်။", "info");
+        return;
+      }
       const proceed = confirm(
         "ဒီဗီဒီယိုကနေ အသံ ထုတ်လို့မရပါဘူး (စကားပြောသံ မပါတာလည်း ဖြစ်နိုင်ပါတယ်)။\n\n" +
         "ပုံတွေချည်းနဲ့ပဲ AI ဆီ ပို့ပြီး ဆက်လုပ်မလား။\n" +
@@ -315,11 +517,11 @@ $("generateScriptBtn").addEventListener("click", async () => {
       payload = { mode, consent: true, frames, audio };
     }
     if (JSON.stringify(payload).length > MAX_PAYLOAD_CHARS) {
-      showStatus("ပို့မယ့် အချက်အလက် ကြီးလွန်းနေပါတယ်။ ပိုတိုတဲ့ ဗီဒီယိုနဲ့ ထပ်စမ်းကြည့်ပါ။", "error");
+      showStatus("ပို့မယ့် အချက်အလက် ကြီးလွန်းနေပါတယ်။ ထပ်စမ်းကြည့်ပါ။", "error");
       return;
     }
 
-    showStatus("Gemini AI ဆီ ပို့ပြီး စာသား ထုတ်နေပါတယ်…", "info", true);
+    showStatus(`${partLabel()} အတွက် Gemini AI ဆီ ပို့ပြီး စာသား ထုတ်နေပါတယ်…`, "info", true);
     const response = await fetch("/api/script", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -364,7 +566,7 @@ function downloadSrt() {
   if (!srt) { showStatus("SRT ထုတ်ဖို့ စာသား အရင် လိုပါတယ်။", "error"); return; }
   downloadBlob(
     new Blob(["\ufeff" + srt], { type: "application/x-subrip;charset=utf-8" }),
-    "movie-recap.srt",
+    `movie-recap-part-${state.segmentIndex + 1}.srt`,
   );
   showStatus("SRT ဖိုင် ဒေါင်းလုဒ် စတင်ပါပြီ။ အချိန်က ခန့်မှန်းချက်ဖြစ်ပြီး အတိအကျ မဟုတ်ပါဘူး။", "ok");
 }
@@ -423,26 +625,39 @@ async function setNarration(blob, { isAi, name }) {
 $("generateTtsBtn").addEventListener("click", async () => {
   const text = $("scriptText").value.trim();
   if (!text || !$("ttsConsent").checked) return;
-  if (text.length > 1500) {
-    showStatus("စာသားက လုံး ၁၅၀၀ ထက် ရှည်နေပါတယ်။ တိုအောင် ပြင်ပြီး ထပ်စမ်းကြည့်ပါ။", "error");
+  if (text.length > MAX_SCRIPT_CHARS) {
+    showStatus(`စာသားက လုံး ${MAX_SCRIPT_CHARS} ထက် ရှည်နေပါတယ်။ တိုအောင် ပြင်ပြီး ထပ်စမ်းကြည့်ပါ။`, "error");
     return;
   }
+  const chunks = splitTextChunks(text, TTS_CHUNK_CHARS);
   const btn = $("generateTtsBtn");
   btn.disabled = true;
   btn.textContent = "အသံ ထုတ်နေပါတယ်… ခဏစောင့်ပါ";
   try {
-    showStatus("Gemini AI ဆီ စာသားပို့ပြီး အသံ ထုတ်နေပါတယ်…", "info", true);
-    const response = await fetch("/api/tts", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ consent: true, text, voice: $("voiceSelect").value }),
-    });
-    if (!response.ok) {
-      const data = await response.json().catch(() => null);
-      throw new Error(data?.error || "AI အသံ မထုတ်နိုင်ခဲ့ပါဘူး။ ထပ်စမ်းကြည့်ပါ၊ ဒါမှမဟုတ် ကိုယ်ပိုင်အသံ တင်ပေးပါ။");
+    const blobs = [];
+    for (let i = 0; i < chunks.length; i++) {
+      showStatus(
+        chunks.length > 1
+          ? `${partLabel()} AI အသံ ထုတ်နေပါတယ်… အပိုင်း ${i + 1}/${chunks.length}`
+          : `${partLabel()} အတွက် Gemini AI ဆီ စာသားပို့ပြီး အသံ ထုတ်နေပါတယ်…`,
+        "info", true,
+      );
+      const response = await fetch("/api/tts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ consent: true, text: chunks[i], voice: $("voiceSelect").value }),
+      });
+      if (!response.ok) {
+        const data = await response.json().catch(() => null);
+        throw new Error(data?.error || "AI အသံ မထုတ်နိုင်ခဲ့ပါဘူး။ ထပ်စမ်းကြည့်ပါ၊ ဒါမှမဟုတ် ကိုယ်ပိုင်အသံ တင်ပေးပါ။");
+      }
+      blobs.push(await response.blob());
     }
-    const blob = await response.blob();
-    await setNarration(blob, { isAi: true, name: "narration-ai.wav" });
+    const blob = await concatWavBlobs(blobs);
+    await setNarration(blob, {
+      isAi: true,
+      name: `narration-part-${state.segmentIndex + 1}.wav`,
+    });
     showStatus("AI အသံ ရပါပြီ။ နားထောင်ကြည့်ပြီး အဆင်ပြေရင် ရှေ့ဆက်နိုင်ပါပြီ။", "ok");
   } catch (err) {
     showStatus(`${err.message || "အဆင်မပြေဖြစ်သွားပါတယ်။"} ခလုတ်ကို ထပ်နှိပ်ပြီး ပြန်စမ်းနိုင်ပါတယ်။`, "error");
@@ -457,11 +672,11 @@ $("narrationInput").addEventListener("change", async (event) => {
   event.target.value = "";
   if (!file) return;
   if (file.size > MAX_NARRATION_BYTES) {
-    showStatus(`အသံဖိုင်က ${formatBytes(file.size)} ရှိပြီး 25 MB ထက် ကြီးနေပါတယ်။ ပိုသေးတဲ့ ဖိုင် ရွေးပေးပါ။`, "error");
+    showStatus(`အသံဖိုင်က ${formatBytes(file.size)} ရှိပြီး 100 MB ထက် ကြီးနေပါတယ်။ ပိုသေးတဲ့ ဖိုင် ရွေးပေးပါ။`, "error");
     return;
   }
   const ext = (file.name.split(".").pop() || "mp3").toLowerCase().replace(/[^a-z0-9]/g, "") || "mp3";
-  await setNarration(file, { isAi: false, name: `narration.${ext}` });
+  await setNarration(file, { isAi: false, name: `narration-part-${state.segmentIndex + 1}.${ext}` });
   if (!state.narrationDuration) {
     showStatus("အသံဖိုင် တင်ပြီးပေမယ့် ကြာချိန် ဖတ်လို့မရပါဘူး။ ဖွင့်ကြည့်လို့ ရရင် ဆက်သုံးနိုင်ပါတယ်။", "error");
   } else {
@@ -508,18 +723,24 @@ function setupEditStep() {
     }
   }
   for (const id of ["trimStart", "trimEnd"]) {
-    $(id).max = String(Math.max(0.1, state.videoDuration));
+    $(id).max = String(Math.max(0.1, segmentLength()));
   }
-  if (Number($("trimEnd").value) > state.videoDuration || Number($("trimEnd").value) <= 0) {
-    $("trimEnd").value = String(state.videoDuration);
+  if (Number($("trimEnd").value) > segmentLength() || Number($("trimEnd").value) <= 0) {
+    $("trimEnd").value = String(segmentLength());
   }
   if (Number($("trimStart").value) >= Number($("trimEnd").value)) {
     $("trimStart").value = "0";
   }
   $("burnSubtitles").checked = Boolean($("scriptText").value.trim());
   $("editInfo").textContent = state.videoFile
-    ? `${formatDuration(state.videoDuration)} · ${state.videoWidth}×${state.videoHeight}`
+    ? `${partLabel()} · ${formatDuration(segmentLength())} · ${state.videoWidth}×${state.videoHeight}`
     : "";
+  $("editSegmentInfo").textContent = state.videoFile
+    ? `${partLabel()} / စုစုပေါင်း ${totalSegments()} ပိုင်း · မူရင်းဗီဒီယိုရဲ့ ${formatDuration(state.segmentStart)}–${formatDuration(state.segmentEnd)}`
+    : "";
+  if (state.videoFile && Math.abs(video.currentTime - state.segmentStart) > 0.5) {
+    try { video.currentTime = state.segmentStart; } catch { /* metadata not ready yet */ }
+  }
   applyFilterPreview();
   refreshTrimLabels();
   refreshVolumeLabels();
@@ -536,13 +757,13 @@ $("trimStart").addEventListener("input", () => {
   if (start >= Number($("trimEnd").value) - 0.2) {
     $("trimStart").value = String(Math.max(0, Number($("trimEnd").value) - 0.2));
   }
-  $("editVideo").currentTime = Number($("trimStart").value);
+  $("editVideo").currentTime = state.segmentStart + Number($("trimStart").value);
   refreshTrimLabels();
 });
 $("trimEnd").addEventListener("input", () => {
   const end = Number($("trimEnd").value);
   if (end <= Number($("trimStart").value) + 0.2) {
-    $("trimEnd").value = String(Math.min(state.videoDuration, Number($("trimStart").value) + 0.2));
+    $("trimEnd").value = String(Math.min(segmentLength(), Number($("trimStart").value) + 0.2));
   }
   refreshTrimLabels();
 });
@@ -554,12 +775,12 @@ $("playTrimBtn").addEventListener("click", async () => {
   if (!video.paused) { video.pause(); return; }
   const { start } = trimValues();
   video.volume = Number($("originalVolume").value) / 100;
-  video.currentTime = start;
+  video.currentTime = state.segmentStart + start;
   try { await video.play(); } catch { showStatus("ဗီဒီယို ဖွင့်လို့မရပါဘူး။ ထပ်နှိပ်ကြည့်ပါ။", "error"); }
 });
 $("editVideo").addEventListener("timeupdate", () => {
   const video = $("editVideo");
-  if (!video.paused && video.currentTime >= trimValues().end) video.pause();
+  if (!video.paused && video.currentTime >= state.segmentStart + trimValues().end) video.pause();
 });
 $("editVideo").addEventListener("play", () => { $("playTrimBtn").textContent = "⏸ ရပ်မယ်"; });
 $("editVideo").addEventListener("pause", () => { $("playTrimBtn").textContent = "▶ ဖြတ်ထားတဲ့ အပိုင်း ကြည့်မယ်"; });
@@ -753,7 +974,7 @@ $("downloadVideoBtn").addEventListener("click", () => {
     showStatus("ဒေါင်းလုဒ်လုပ်ဖို့ ဗီဒီယို မရှိသေးပါဘူး။ အရင် ထုတ်ပေးပါ။", "error");
     return;
   }
-  downloadBlob(state.resultBlob, `movie-recap.${state.resultExt}`);
+  downloadBlob(state.resultBlob, `movie-recap-part-${state.segmentIndex + 1}.${state.resultExt}`);
 });
 
 async function exportVideo() {
@@ -851,7 +1072,7 @@ async function exportVideo() {
       video.onloadedmetadata = resolve;
       video.onerror = () => reject(new Error("load"));
     });
-    await seekVideo(video, trimStart);
+    await seekVideo(video, state.segmentStart + trimStart);
 
     const streamDest = actx.createMediaStreamDestination();
     const originalSource = actx.createMediaElementSource(video);
@@ -899,7 +1120,7 @@ async function exportVideo() {
       const tick = () => {
         const elapsed = actx.currentTime - startAt;
         if (state.exportCancelled || elapsed >= renderDuration) { resolve(); return; }
-        if (!video.paused && video.currentTime >= trimEnd) video.pause();
+        if (!video.paused && video.currentTime >= state.segmentStart + trimEnd) video.pause();
         ctx.filter = filterCss;
         ctx.drawImage(video, 0, 0, W, H);
         ctx.filter = "none";
@@ -965,6 +1186,7 @@ $("restartBtn").addEventListener("click", () => {
   if (state.resultUrl) URL.revokeObjectURL(state.resultUrl);
   Object.assign(state, {
     videoFile: null, videoUrl: null, videoDuration: 0,
+    segmentIndex: 0, segmentStart: 0, segmentEnd: 0,
     narrationBlob: null, narrationUrl: null, narrationDuration: 0,
     blurRect: null, resultBlob: null, resultUrl: null,
   });

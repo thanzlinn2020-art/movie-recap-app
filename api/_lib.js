@@ -48,30 +48,72 @@ export function isValidBase64(b64) {
     /^[A-Za-z0-9+/]+={0,2}$/.test(b64);
 }
 
+/**
+ * Collect Gemini keys from server env vars only, in order:
+ * GEMINI_API_KEYS (comma/newline separated), GEMINI_API_KEY,
+ * then GEMINI_API_KEY_2 .. GEMINI_API_KEY_10. Deduped, order preserved.
+ * Keys never leave the server; only a count is ever exposed.
+ */
+export function getGeminiKeys(env = process.env) {
+  const raw = [];
+  if (env.GEMINI_API_KEYS) raw.push(...String(env.GEMINI_API_KEYS).split(/[,\n]/));
+  if (env.GEMINI_API_KEY) raw.push(env.GEMINI_API_KEY);
+  for (let i = 2; i <= 10; i++) {
+    const value = env[`GEMINI_API_KEY_${i}`];
+    if (value) raw.push(value);
+  }
+  const seen = new Set();
+  const keys = [];
+  for (const item of raw) {
+    const key = String(item).trim();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    keys.push(key);
+  }
+  return keys;
+}
+
+let callCounter = 0;
+
 export async function callGemini(payload) {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
+  const keys = getGeminiKeys();
+  if (!keys.length) {
     const err = new Error("missing-key");
     err.code = "MISSING_KEY";
     throw err;
   }
-  const response = await fetch(GEMINI_URL, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-goog-api-key": apiKey,
-    },
-    body: JSON.stringify(payload),
-  });
-  if (!response.ok) {
-    // Log only the status server-side; never log the key or user content.
-    console.error("Gemini request failed with status", response.status);
-    const err = new Error("upstream");
-    err.code = "UPSTREAM";
-    err.status = response.status;
-    throw err;
+  // Rotate the starting key per call so load spreads across keys.
+  const start = callCounter++ % keys.length;
+  let lastStatus = 0;
+  for (let attempt = 0; attempt < keys.length; attempt++) {
+    const index = (start + attempt) % keys.length;
+    let response;
+    try {
+      response = await fetch(GEMINI_URL, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": keys[index],
+        },
+        body: JSON.stringify(payload),
+      });
+    } catch {
+      // Network failure: treat like a 5xx and try the next key.
+      console.error("Gemini request network error on key index", index);
+      lastStatus = 0;
+      continue;
+    }
+    if (response.ok) return response.json();
+    // Log only the status and key index; never the key or user content.
+    console.error("Gemini request failed with status", response.status, "on key index", index);
+    lastStatus = response.status;
+    const retryable = response.status === 429 || response.status === 403 || response.status >= 500;
+    if (!retryable) break; // other 4xx: bad request, another key won't fix it
   }
-  return response.json();
+  const err = new Error("upstream");
+  err.code = "UPSTREAM";
+  err.status = lastStatus;
+  throw err;
 }
 
 export function extractText(data) {

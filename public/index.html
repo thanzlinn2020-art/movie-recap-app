@@ -38,10 +38,11 @@
       <p><strong>ရွေးနိုင်တဲ့ ဗီဒီယို ကန့်သတ်ချက်</strong></p>
       <ul>
         <li>MP4 ဖိုင်ပဲ ရပါတယ်</li>
-        <li>ကြာချိန် အများဆုံး ၆၀ စက္ကန့်</li>
-        <li>ဖိုင်အရွယ် အများဆုံး 50 MB</li>
+        <li>ကြာချိန် အများဆုံး မိနစ် ၆၀</li>
+        <li>တစ်ခါလုပ်ရင် စက္ကန့် ၆၀ စာ အပိုင်းတစ်ပိုင်းစီ လုပ်ရပါတယ်</li>
+        <li>ဖိုင်အရွယ် အများဆုံး 1.5 GB (200 MB ထက်ကြီးရင် ဖုန်း memory လေးနိုင်ပါတယ်)</li>
       </ul>
-      <p class="privacy">မူရင်းဗီဒီယိုက ကိုကို့ဖုန်းပေါ်မှာပဲ ရှိနေပြီး ဆာဗာဆီ မတင်ပါဘူး။ AI သုံးမယ်ဆိုမှ ပုံအနည်းငယ်နဲ့ အသံပဲ ပို့မှာပါ။</p>
+      <p class="privacy">မူရင်းဗီဒီယိုက ကိုကို့ဖုန်းပေါ်မှာပဲ ရှိနေပြီး ဆာဗာဆီ မတင်ပါဘူး။ ရွေးထားတဲ့ အပိုင်းအတွက် AI သုံးမယ်ဆိုမှ အဲဒီအပိုင်းရဲ့ ပုံအနည်းငယ်နဲ့ အသံပဲ ပို့မှာပါ။ မိနစ် ၆၀ အပြည့်ကို တစ်ခါတည်း ထုတ်လို့မရပါဘူး — အပိုင်းလိုက် တစ်ခုချင်း ထုတ်ရပါမယ်။</p>
     </div>
 
     <label class="file-btn" for="videoInput">ဖုန်း gallery ကနေ ဗီဒီယို ရွေးမယ်</label>
@@ -50,6 +51,18 @@
     <div id="videoPreviewWrap" hidden>
       <video id="videoPreview" controls playsinline preload="metadata"></video>
       <p id="videoInfo" class="info"></p>
+      <div id="segmentWrap" class="notice">
+        <p><strong>လုပ်မယ့် အပိုင်း ရွေးပါ</strong></p>
+        <p id="segmentInfo" class="info" aria-live="polite"></p>
+        <div class="segment-row">
+          <button type="button" id="prevSegmentBtn" class="btn btn-small">← အပိုင်း အရင်</button>
+          <label class="segment-input-label" for="segmentInput">အပိုင်းနံပါတ်
+            <input id="segmentInput" type="number" min="1" step="1" value="1" inputmode="numeric">
+          </label>
+          <button type="button" id="nextSegmentBtn" class="btn btn-small">အပိုင်း နောက် →</button>
+        </div>
+        <p class="info">အပိုင်းပြောင်းရင် အရင်အပိုင်းရဲ့ စာသား၊ အသံနဲ့ ထုတ်ပြီးသား ဗီဒီယို ပျောက်သွားပါမယ်။ လိုရင် အရင် ဒေါင်းလုဒ် လုပ်ထားပါ။</p>
+      </div>
       <button type="button" id="removeVideoBtn" class="btn btn-ghost">ဗီဒီယို ဖြုတ်မယ် / အသစ်လဲမယ်</button>
     </div>
 
@@ -82,7 +95,7 @@
 
     <div class="notice">
       <p><strong>AI ဆီ ပို့ခင် သိထားရမယ့်အချက်</strong></p>
-      <p>မူရင်းဗီဒီယိုအပြည့်အစုံကို မပို့ပါဘူး။ ဗီဒီယိုထဲက ပုံ အများဆုံး ၈ ပုံနဲ့ ထုတ်ယူထားတဲ့ အသံဖိုင်ကိုပဲ ဒီ website ရဲ့ ဆာဗာကတစ်ဆင့် Gemini AI ဆီ ပို့မှာပါ။ ဆာဗာမှာ ဘာမှ သိမ်းမထားပါဘူး။</p>
+      <p>မူရင်းဗီဒီယိုအပြည့်အစုံကို မပို့ပါဘူး။ ရွေးထားတဲ့ အပိုင်းထဲက ပုံ အများဆုံး ၈ ပုံနဲ့ အဲဒီအပိုင်းရဲ့ ထုတ်ယူထားတဲ့ အသံဖိုင်ကိုပဲ ဒီ website ရဲ့ ဆာဗာကတစ်ဆင့် Gemini AI ဆီ ပို့မှာပါ။ ဆာဗာမှာ ဘာမှ သိမ်းမထားပါဘူး။</p>
       <p>Gemini ရဲ့ free quota ထဲက ကုန်နိုင်ပြီး Google billing ဖွင့်ထားရင် ကုန်ကျစရိတ် ရှိနိုင်ပါတယ်။ API key ကို browser ထဲ ထည့်စရာ မလိုပါဘူး။</p>
       <label class="check-row">
         <input type="checkbox" id="scriptConsent">
@@ -131,7 +144,7 @@
 
     <div class="divider"><span>ဒါမှမဟုတ်</span></div>
 
-    <label class="file-btn" for="narrationInput">ကိုယ်ပိုင်အသံဖိုင် တင်မယ် (အများဆုံး 25 MB)</label>
+    <label class="file-btn" for="narrationInput">ကိုယ်ပိုင်အသံဖိုင် တင်မယ် (အများဆုံး 100 MB)</label>
     <input id="narrationInput" type="file" accept="audio/*" hidden>
 
     <div id="narrationWrap" hidden>
@@ -154,7 +167,8 @@
   <!-- အဆင့် ၄ -->
   <section id="step4" class="panel" aria-labelledby="step4Title" hidden>
     <h2 id="step4Title">ဗီဒီယိုသိမ်းမယ်</h2>
-    <p class="info">ဗီဒီယို ပြင်ဆင်တာနဲ့ ထုတ်တာအားလုံး ဖုန်းပေါ်မှာပဲ လုပ်တာပါ။ ဆာဗာဆီ မတင်ပါဘူး။ ထုတ်နေချိန် ဖုန်း screen ကို ဖွင့်ထားပေးပါ။</p>
+    <p class="info">ရွေးထားတဲ့ အပိုင်းကိုပဲ ပြင်ပြီး ထုတ်မှာပါ။ ပြင်ဆင်တာနဲ့ ထုတ်တာအားလုံး ဖုန်းပေါ်မှာပဲ လုပ်တာပါ။ ဆာဗာဆီ မတင်ပါဘူး။ ထုတ်နေချိန် ဖုန်း screen ကို ဖွင့်ထားပေးပါ။</p>
+    <p id="editSegmentInfo" class="info"></p>
 
     <div id="editStage" class="edit-stage">
       <video id="editVideo" playsinline preload="metadata"></video>

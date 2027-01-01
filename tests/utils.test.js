@@ -76,3 +76,47 @@ test("estimateNarrationSeconds grows with text", () => {
   assert.equal(estimateNarrationSeconds(""), 0);
   assert.ok(estimateNarrationSeconds("က".repeat(120)) >= 9);
 });
+
+import { splitTextChunks, parseWav, concatWavBuffers } from "../public/utils.js";
+
+test("splitTextChunks keeps short text as one chunk", () => {
+  assert.deepEqual(splitTextChunks("တိုတယ်။"), ["တိုတယ်။"]);
+  assert.deepEqual(splitTextChunks(""), []);
+  assert.deepEqual(splitTextChunks("   "), []);
+});
+
+test("splitTextChunks splits at sentence boundaries within the cap", () => {
+  const sentence = "ဒီဇာတ်လမ်းက စိတ်ဝင်စားဖို့ ကောင်းပါတယ်။ ";
+  const chunks = splitTextChunks(sentence.repeat(60), 1200);
+  assert.ok(chunks.length > 1);
+  for (const chunk of chunks) assert.ok(chunk.length <= 1200, `chunk too long: ${chunk.length}`);
+  assert.equal(chunks.join(" ").replace(/\s+/g, " "), sentence.repeat(60).replace(/\s+/g, " ").trim());
+});
+
+test("splitTextChunks hard-splits a single very long sentence", () => {
+  const chunks = splitTextChunks("က".repeat(5000), 1200);
+  assert.ok(chunks.length >= 5);
+  for (const chunk of chunks) assert.ok(chunk.length <= 1200);
+});
+
+test("concatWavBuffers joins PCM data and keeps the format", () => {
+  const a = encodeWav(new Float32Array([0, 0.5, -0.5]), 24000);
+  const b = encodeWav(new Float32Array([0.25, -0.25]), 24000);
+  const joined = concatWavBuffers([a, b]);
+  const info = parseWav(joined);
+  assert.equal(info.sampleRate, 24000);
+  assert.equal(info.channels, 1);
+  assert.equal(info.bitsPerSample, 16);
+  assert.equal(info.dataLength, (3 + 2) * 2);
+  assert.equal(joined.length, 44 + 10);
+  // PCM payload is a's data followed by b's data.
+  assert.deepEqual([...joined.slice(44, 44 + 6)], [...a.slice(44)]);
+  assert.deepEqual([...joined.slice(44 + 6)], [...b.slice(44)]);
+});
+
+test("concatWavBuffers rejects mismatched sample rates", () => {
+  const a = encodeWav(new Float32Array([0]), 24000);
+  const b = encodeWav(new Float32Array([0]), 16000);
+  assert.throws(() => concatWavBuffers([a, b]), /wav-format-mismatch/);
+  assert.throws(() => concatWavBuffers([]), /no-wav-buffers/);
+});

@@ -1,6 +1,6 @@
 import {
   sendJson, sendError, readJsonBody, base64DecodedSize, isValidBase64,
-  callGemini, extractText, MISSING_KEY_MESSAGE, UPSTREAM_MESSAGE,
+  callGemini, extractText, getGeminiKeys, MISSING_KEY_MESSAGE, UPSTREAM_MESSAGE,
 } from "./_lib.js";
 
 const MAX_FRAMES = 8;
@@ -67,7 +67,7 @@ export default async function handler(req, res) {
   if (totalDecoded > MAX_TOTAL_DECODED) {
     return sendError(res, 413, "ပို့မယ့် အချက်အလက် ကြီးလွန်းပါတယ်။ ပိုတိုတဲ့ ဗီဒီယိုနဲ့ ထပ်စမ်းကြည့်ပါ။");
   }
-  if (!process.env.GEMINI_API_KEY) {
+  if (!getGeminiKeys().length) {
     return sendError(res, 500, MISSING_KEY_MESSAGE);
   }
 

@@ -4,7 +4,8 @@ export function formatBytes(bytes) {
   if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
   if (bytes < 1024) return `${Math.round(bytes)} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
 export function formatDuration(seconds) {
@@ -159,4 +160,124 @@ export function base64DecodedSize(b64) {
 
 export function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
+}
+
+/**
+ * Split a long script into TTS-sized chunks at sentence boundaries.
+ * Each chunk is at most maxChars; very long sentences are hard-split.
+ */
+export function splitTextChunks(text, maxChars = 1200) {
+  const clean = String(text || "").replace(/\s+/g, " ").trim();
+  if (!clean) return [];
+  if (clean.length <= maxChars) return [clean];
+  const sentences = clean.split(SENTENCE_END).map((s) => s.trim()).filter(Boolean);
+  const chunks = [];
+  let buffer = "";
+  const flush = () => { if (buffer) { chunks.push(buffer); buffer = ""; } };
+  for (const sentence of sentences) {
+    if (sentence.length > maxChars) {
+      flush();
+      chunks.push(...hardSplit(sentence, maxChars));
+    } else if (!buffer) {
+      buffer = sentence;
+    } else if ((buffer + " " + sentence).length <= maxChars) {
+      buffer = buffer + " " + sentence;
+    } else {
+      flush();
+      buffer = sentence;
+    }
+  }
+  flush();
+  return chunks;
+}
+
+/** Parse a PCM WAV buffer's format and data-chunk location. */
+export function parseWav(input) {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  if (bytes.length < 44) throw new Error("wav-too-small");
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const tag = (offset) => String.fromCharCode(...bytes.slice(offset, offset + 4));
+  if (tag(0) !== "RIFF" || tag(8) !== "WAVE") throw new Error("not-wav");
+  let offset = 12;
+  let format = null;
+  while (offset + 8 <= bytes.length) {
+    const id = tag(offset);
+    const size = view.getUint32(offset + 4, true);
+    const body = offset + 8;
+    if (id === "fmt ") {
+      format = {
+        audioFormat: view.getUint16(body, true),
+        channels: view.getUint16(body + 2, true),
+        sampleRate: view.getUint32(body + 4, true),
+        bitsPerSample: view.getUint16(body + 14, true),
+      };
+    } else if (id === "data") {
+      if (!format) throw new Error("wav-no-fmt");
+      return {
+        ...format,
+        dataStart: body,
+        dataLength: Math.min(size, bytes.length - body),
+      };
+    }
+    offset = body + size + (size % 2);
+  }
+  throw new Error("wav-no-data");
+}
+
+/**
+ * Concatenate same-format PCM WAV buffers into one WAV (Uint8Array).
+ * Used to join per-chunk TTS results into a single narration file.
+ */
+export function concatWavBuffers(buffers) {
+  if (!buffers?.length) throw new Error("no-wav-buffers");
+  const parts = buffers.map((b) => {
+    const bytes = b instanceof Uint8Array ? b : new Uint8Array(b);
+    return { bytes, info: parseWav(bytes) };
+  });
+  const first = parts[0].info;
+  for (const { info } of parts) {
+    if (
+      info.sampleRate !== first.sampleRate ||
+      info.channels !== first.channels ||
+      info.bitsPerSample !== first.bitsPerSample ||
+      info.audioFormat !== first.audioFormat
+    ) {
+      throw new Error("wav-format-mismatch");
+    }
+  }
+  const totalData = parts.reduce((sum, p) => sum + p.info.dataLength, 0);
+  const out = new Uint8Array(44 + totalData);
+  const view = new DataView(out.buffer);
+  const writeStr = (offset, str) => {
+    for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
+  };
+  const blockAlign = first.channels * (first.bitsPerSample / 8);
+  writeStr(0, "RIFF");
+  view.setUint32(4, 36 + totalData, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, first.audioFormat, true);
+  view.setUint16(22, first.channels, true);
+  view.setUint32(24, first.sampleRate, true);
+  view.setUint32(28, first.sampleRate * blockAlign, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, first.bitsPerSample, true);
+  writeStr(36, "data");
+  view.setUint32(40, totalData, true);
+  let cursor = 44;
+  for (const { bytes, info } of parts) {
+    out.set(bytes.subarray(info.dataStart, info.dataStart + info.dataLength), cursor);
+    cursor += info.dataLength;
+  }
+  return out;
+}
+
+/** Concatenate WAV Blobs (e.g. TTS chunks) into one audio/wav Blob. */
+export async function concatWavBlobs(blobs) {
+  if (!blobs?.length) throw new Error("no-wav-blobs");
+  if (blobs.length === 1) return blobs[0];
+  const buffers = [];
+  for (const blob of blobs) buffers.push(new Uint8Array(await blob.arrayBuffer()));
+  return new Blob([concatWavBuffers(buffers)], { type: "audio/wav" });
 }

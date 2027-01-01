@@ -1,4 +1,4 @@
-import { sendJson, sendError } from "./_lib.js";
+import { sendJson, sendError, getGeminiKeys } from "./_lib.js";
 
 export default function handler(req, res) {
   if (req.method !== "GET") {
@@ -7,8 +7,9 @@ export default function handler(req, res) {
   return sendJson(res, 200, {
     ok: true,
     service: "Movie Recap Studio",
-    // Presence only — never the value.
-    geminiKeyConfigured: Boolean(process.env.GEMINI_API_KEY),
+    // Presence/count only — never the values.
+    geminiKeyConfigured: getGeminiKeys().length > 0,
+    geminiKeyCount: getGeminiKeys().length,
     message: "ဆာဗာ အလုပ်လုပ်နေပါတယ်။",
   });
 }

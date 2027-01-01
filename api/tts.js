@@ -1,5 +1,5 @@
 import {
-  sendError, readJsonBody, callGemini, extractAudioBase64,
+  sendError, readJsonBody, callGemini, extractAudioBase64, getGeminiKeys,
   MISSING_KEY_MESSAGE, UPSTREAM_MESSAGE,
 } from "./_lib.js";
 
@@ -23,7 +23,7 @@ export default async function handler(req, res) {
     return sendError(res, 400, `စာသားက အများဆုံး ${MAX_TEXT_CHARS} လုံးပဲ ရပါတယ်။ တိုအောင် ပြင်ပေးပါ။`);
   }
   const voice = VOICES.has(body.voice) ? body.voice : "Kore";
-  if (!process.env.GEMINI_API_KEY) {
+  if (!getGeminiKeys().length) {
     return sendError(res, 500, MISSING_KEY_MESSAGE);
   }
 
