@@ -519,7 +519,7 @@ test("callGemini skips a model that just returned 503 on the next request", asyn
 });
 
 
-import scriptHandler, { isMostlyMyanmar, scriptLengthGuide } from "../api/script.js";
+import scriptHandler, { isMostlyMyanmar } from "../api/script.js";
 
 test("script handler labels frames with timestamps and asks for chronological narration", async () => {
   const oldFetch = globalThis.fetch;
@@ -557,8 +557,6 @@ test("script handler labels frames with timestamps and asks for chronological na
     assert.ok(texts[0].includes("COMPLETE Burmese sentence"));
     assert.ok(texts[0].includes("NEVER output sentence fragments"));
     assert.ok(texts[0].includes("NO punctuation marks"));
-    assert.ok(texts[0].includes("FULL-DURATION RULE"));
-    assert.ok(!texts[0].includes("Prefer fewer, shorter lines"));
     // Frame labels sit immediately before their images.
     const labelIdx = content.findIndex((c) => c.text?.includes("[Frame at 2:05"));
     assert.equal(content[labelIdx + 1].type, "image");
@@ -571,14 +569,6 @@ test("script handler labels frames with timestamps and asks for chronological na
   }
 });
 
-
-test("scriptLengthGuide targets moderate full-segment narration", () => {
-  const g = scriptLengthGuide(60, 1.3);
-  assert.ok(g.target >= 440 && g.target <= 520);
-  assert.ok(g.lines >= 9 && g.lines <= 13);
-  assert.equal(g.lastTs, "0:54");
-  assert.ok(scriptLengthGuide(120, 1.3).target > 900);
-});
 
 test("isMostlyMyanmar rejects other scripts", () => {
   assert.equal(isMostlyMyanmar("မြန်မာ ဇာတ်လမ်းပြော စာသား ဖြစ်ပါတယ်"), true);
@@ -677,33 +667,4 @@ test("caption handler returns 3 Burmese options and retries wrong language", asy
     if (oldKey === undefined) delete process.env.GEMINI_API_KEY;
     else process.env.GEMINI_API_KEY = oldKey;
   }
-});
-
-import studioHandler, { validateStudioBody, cleanStudioScript, studioPrompt } from "../api/studio.js";
-
-test("validateStudioBody rejects bad kind, missing consent and empty topic", () => {
-  assert.ok(validateStudioBody(null));
-  assert.ok(validateStudioBody({ kind: "news", topic: "သတင်း" })); // no consent
-  assert.ok(validateStudioBody({ consent: true, kind: "live", topic: "x" }));
-  assert.ok(validateStudioBody({ consent: true, kind: "news", topic: "  " }));
-  assert.ok(validateStudioBody({ consent: true, kind: "short", topic: "က".repeat(301) }));
-  assert.equal(validateStudioBody({ consent: true, kind: "news", topic: "မိုးသတင်း" }), null);
-  assert.equal(validateStudioBody({ consent: true, kind: "short", topic: "ကြောင်" }), null);
-});
-
-test("cleanStudioScript strips punctuation, numbering and caps lines", () => {
-  const out = cleanStudioScript("1. ပထမ စာကြောင်း။\n- ဒုတိယ စာကြောင်း!\n\nတတိယ?");
-  assert.equal(out, "ပထမ စာကြောင်း\nဒုတိယ စာကြောင်း\nတတိယ");
-});
-
-test("studioPrompt differs for news and short and bans punctuation", () => {
-  assert.match(studioPrompt("news", "မိုး"), /news narration/);
-  assert.match(studioPrompt("short", "ကြောင်"), /viral/);
-  assert.match(studioPrompt("news", "မိုး"), /No punctuation/);
-});
-
-test("studio handler rejects GET and invalid body", async () => {
-  const res1 = mockRes();
-  await studioHandler({ method: "GET" }, res1);
-  assert.equal(res1.statusCode, 405);
 });

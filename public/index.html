@@ -23,9 +23,9 @@
     </svg>
   </div>
   <div class="brand-text">
-    <h1>LYNN AI STORIES</h1>
-    <p class="subtitle">AI Studio &amp; Narrator</p>
-    <p class="brand-tag">♾️ အကန့်အသတ်မရှိ · Credit မလိုပါ</p><span class="mm-pill">MM မြန်မာ</span>
+    <h1>Movie Recap Studio</h1>
+    <p class="subtitle">မြန်မာ ဇာတ်လမ်းပြော ဗီဒီယို ဖန်တီးရာ</p>
+    <p class="brand-tag">LYNN AI STORIES</p>
   </div>
 </header>
 
@@ -41,28 +41,6 @@
 <div id="status" class="status" role="status" aria-live="polite" hidden></div>
 
 <main>
-
-  <!-- STUDIO HUB -->
-  <section id="studioHub" class="studio-hub" aria-label="Studio Tools">
-    <h2 class="hub-heading">STUDIO TOOLS</h2>
-    <p class="info">ကိုကို့ရဲ့ ကိုယ်ပိုင် app ပါ — License မလို၊ Credit မလို၊ အကန့်အသတ်မရှိ သုံးနိုင်ပါတယ်။</p>
-    <div class="hub-grid" id="hubGrid"></div>
-
-    <section id="toolPanel" class="panel tool-panel" hidden>
-      <button type="button" id="toolBackBtn" class="btn btn-small btn-ghost">← Studio Tools</button>
-      <h2 id="toolTitle"></h2>
-      <p id="toolDesc" class="info"></p>
-      <div id="toolBody"></div>
-      <p id="toolStatus" class="info" aria-live="polite"></p>
-    </section>
-  </section>
-
-  <nav class="bottom-nav" aria-label="အဓိက လမ်းညွှန်">
-    <button type="button" data-nav="home" class="active">🏠<span>ပင်မစာမျက်နှာ</span></button>
-    <button type="button" data-nav="guide">▶️<span>လမ်းညွှန်</span></button>
-    <button type="button" data-nav="settings">⚙️<span>ဆက်တင်</span></button>
-  </nav>
-
   <!-- လွယ်ကူတဲ့ တစ်ချက်နှိပ် Generate -->
   <section id="easyPanel" class="panel easy-panel" aria-labelledby="easyTitle">
     <p class="easy-brand">LYNN AI STORIES</p>
@@ -93,24 +71,11 @@
     </select>
     <p class="info">ပုံစံ — ဇာတ်လမ်းအကျဉ်းချုပ် · အသံနဲ့ video အမြန်နှုန်း 1.30× · မြန်မာစာတန်းထိုး ထည့်ရိုက်ပါမယ်</p>
 
-    <fieldset class="easy-options">
-      <legend>၄။ ထပ်ရွေးချယ်စရာများ</legend>
-      <label class="check-row"><input type="checkbox" id="easyBlurSubs"><span>မူရင်းစာတန်းထိုး ဝါးမယ် (အောက်ခြေ)</span></label>
-      <label class="check-row"><input type="checkbox" id="easyLogo"><span>Logo ထည့်မယ် (LYNN AI STORIES)</span></label>
-      <label class="check-row"><input type="checkbox" id="easyFlip"><span>Video လှန်မယ် (ဘယ်ညာ ပြောင်းပြန်)</span></label>
-      <label class="field-label" for="easySubPreset">စာတန်းထိုး ပုံစံ</label>
-      <select id="easySubPreset">
-        <option value="plain" selected>ရိုးရိုး (အဖြူ)</option>
-        <option value="yellow">အဝါ</option>
-        <option value="bigwhite">အဖြူကြီး (နောက်ခံပါ)</option>
-      </select>
-    </fieldset>
-
     <div class="notice">
       <p>ရွေးထားတဲ့ အပိုင်းရဲ့ ပုံအနည်းငယ်နဲ့ အသံကို စာသားထုတ်ဖို့ Groq / AssemblyAI / Gemini AI ဆီ၊ စာသားကို အသံထုတ်ဖို့ Microsoft Edge ဆီ ပို့ပါမယ်။ မူရင်းဗီဒီယိုအပြည့်အစုံကို မပို့ပါဘူး။</p>
       <label class="check-row">
         <input type="checkbox" id="easyConsent">
-        <span>၅။ နားလည်ပါတယ်၊ AI သုံးခွင့် ပြုပါတယ်</span>
+        <span>၄။ နားလည်ပါတယ်၊ AI သုံးခွင့် ပြုပါတယ်</span>
       </label>
     </div>
 
@@ -579,6 +544,5 @@
 </footer>
 
 <script type="module" src="/app.js"></script>
-<script type="module" src="/studio.js"></script>
 </body>
 </html>

@@ -14,45 +14,14 @@ const SUMMARY_STYLE = [
   "CRITICAL — write real narration, not captions: EVERY line must be one COMPLETE Burmese sentence with a subject and a finished verb (ending like တယ်, ပါတယ်, လိုက်တယ်, သွားတယ် or ခဲ့တယ်), telling what happens next in the story.",
   "NEVER output sentence fragments or picture labels. Bad: 'မျက်နှာပေါ် ဖယောင်းသုတ်နေစဉ်' or 'ဆောင်းရာသီဝတ်စုံဝတ်ထားသူ'. Good: 'အမေက သမီးလေးရဲ့ မျက်နှာမှာ ဖယောင်းတွေ သုတ်ပေးလိုက်တယ်'.",
   "Connect the lines into one flowing story with words like ပြီးတော့, အဲဒီအခါ, ဒါပေမယ့်, နောက်ဆုံးမှာ. Make the first line a hook that makes viewers keep watching, and end the segment on a moment that makes them want the next part.",
-  "VOICE: sound like a real Burmese recap narrator talking to viewers, warm and emotional, not a textbook and not a literal translation. Use natural spoken Burmese word order and everyday words; short punchy sentences; vary sentence length so it does not sound robotic.",
-  "CLARITY: every line must make clear WHO does WHAT and WHY it matters. Name the same character the same way every time (by appearance if no name is heard). Never use vague pronouns when the viewer cannot tell who is meant. Show feelings and stakes (fear, love, anger, surprise) only when the scene supports them.",
-  "Do not describe camera work, subtitles, watermarks or the video itself. Do not repeat the same information twice. Skip boring filler and keep only story beats.",
   "Use NO punctuation marks at all in the lines: no ။, no commas, no ? and no !. The lines become subtitles, so punctuation only gets in the way.",
 ];
-
-export function scriptLengthGuide(segmentSeconds, speed = 1.3) {
-  const secs = Math.min(600, Math.max(10, Number(segmentSeconds) || 60));
-  const spd = Math.min(2, Math.max(0.5, Number(speed) || 1.3));
-  // Moderate target (~500 chars per 60 s at 1.3x): enough to fill the
-  // segment without forcing rushed, padded narration.
-  const charsPerSec = 8.3 * (spd / 1.3);
-  const target = Math.round(secs * charsPerSec);
-  const low = Math.round(target * 0.88), high = Math.round(target * 1.02);
-  const lines = Math.max(3, Math.round(secs / 5.5));
-  const lastAt = Math.max(0, secs - 6);
-  const lastTs = `${Math.floor(lastAt / 60)}:${String(Math.floor(lastAt % 60)).padStart(2, "0")}`;
-  return { secs, spd, target, low, high, lines, lastTs };
-}
-function lengthBlock(mode, segmentSeconds, speed) {
-  const g = scriptLengthGuide(segmentSeconds, speed);
-  if (mode === "translate") return [
-    `FULL-DURATION RULE: this segment is ${g.secs} seconds long and the Burmese voice plays at ${g.spd}x (about 8 Burmese characters per second at 1.3x). Translate ALL audible dialogue completely without dropping or shortening lines, splitting long dialogue into lines of at most 55 Burmese characters, a new timestamp every 4 to 6 seconds, so the voice fills the segment instead of ending early. If the dialogue is genuinely sparse, keep honest timestamps and do not invent speech to fill silence.`,
-  ];
-  return [
-    `FULL-DURATION RULE (most important): this segment is ${g.secs} seconds long and the narration is spoken at ${g.spd}x, about 8 Burmese characters per second at 1.3x. Write about ${g.lines} lines totalling ${g.low}-${g.high} Burmese characters (target about ${g.target}), so the voice fills most of the segment naturally. Do not pad with filler just to reach the count; story quality comes first.`,
-    `Put a new timestamp every 4 to 6 seconds, start at [0:00] or [0:01], cover beginning, middle and end evenly, and make the LAST line start near [${g.lastTs}] as a cliffhanger for the next part. Each line is one complete sentence of at most 55 Burmese characters; if a moment needs more, add another line a few seconds later instead of leaving silent gaps.`,
-  ];
-}
-function buildPrompt(mode, hasTranscript, segmentSeconds, speed) {
-  const base = hasTranscript ? TRANSCRIPT_PROMPTS[mode] : PROMPTS[mode];
-  return base + "\n" + lengthBlock(mode, segmentSeconds, speed).join("\n");
-}
 
 const PROMPTS = {
   translate: [
     "You are a professional subtitle translator.",
     "The input contains still frames from a short video clip and, when available, its audio track.",
-    "Translate ONLY the spoken dialogue you can actually hear in the audio into natural spoken Burmese (Myanmar Unicode), the way a Burmese person would actually say it — meaning and emotion first, NEVER word-for-word. Keep names and key terms consistent.",
+    "Translate ONLY the spoken dialogue you can actually hear in the audio into natural, fluent Burmese (Myanmar Unicode).",
     "Do NOT summarize. Do NOT add narration, explanations, speaker labels, or any plot detail that is not spoken.",
     "If a short part is genuinely inaudible, write [မကြားရပါ] sparingly in its place.",
     "If there is no audible speech at all, output exactly: [စကားပြောသံ မပါပါ]",
@@ -66,7 +35,8 @@ const PROMPTS = {
     "Never mention an event, place or character before they appear, and never move something that happens later to an earlier line. The narration is played over the video in sequence, so a line that describes a later scene while an earlier scene is showing is wrong.",
     "Refer to each character consistently by their visible appearance (for example clothing or hair) so the viewer can tell who is who. Do NOT invent character names, relationships, places, motives, or events that are not observable. If something is unclear, describe only what is visible.",
     ...SUMMARY_STYLE,
-    "Output ONLY the Burmese narration in Myanmar Unicode script. Prefix EVERY line with the time that line should start playing, like [0:00] or [1:23], matched to the frame timestamps so the line describes the scene on screen at that moment. One short line per timestamp, a new timestamp every 4 to 6 seconds, covering the whole segment. Never output Georgian, Russian, English or any other language or script. No markdown, no headings, no explanations.",
+    "Length is critical for sync: the narration is spoken at 1.3x speed over the video. Each line must be at most 45 Burmese characters so it finishes before the next timestamp, and the whole script must be short enough to finish within the segment. Prefer fewer, shorter lines over covering every detail.",
+    "Output ONLY the Burmese narration in Myanmar Unicode script. Prefix EVERY line with the time that line should start playing, like [0:00] or [1:23], matched to the frame timestamps so the line describes the scene on screen at that moment. One short line per timestamp, a new timestamp every 4 to 8 seconds, covering the whole segment. Never output Georgian, Russian, English or any other language or script. No markdown, no headings, no explanations.",
   ].join("\n"),
 };
 
@@ -75,7 +45,7 @@ const TRANSCRIPT_PROMPTS = {
   translate: [
     "You are a professional subtitle translator.",
     "Below is a speech-to-text transcript of the dialogue in a short video clip, plus still frames from the clip.",
-    "Translate the transcript faithfully into natural spoken Burmese (Myanmar Unicode), the way a Burmese person would actually say it — meaning and emotion first, NEVER word-for-word. Keep names and key terms consistent.",
+    "Translate the transcript faithfully into natural, fluent Burmese (Myanmar Unicode).",
     "Do NOT summarize. Do NOT add narration, explanations, speaker labels, or any plot detail that is not in the transcript.",
     "Fix obvious speech-recognition errors only when the intended word is clear from context.",
     "Output ONLY the Burmese translation in Myanmar Unicode script. Prefix EVERY line with the time that dialogue starts, like [0:00] or [1:23], using the frame timestamps and dialogue order. One short line per timestamp, a new timestamp every few seconds. Never output Georgian, Russian, English or any other language or script. No markdown, no headings, no quotation marks around the whole text.",
@@ -88,7 +58,8 @@ const TRANSCRIPT_PROMPTS = {
     "Never mention an event, place or character before they appear, and never move dialogue or an event that happens later to an earlier line. The narration is played over the video in sequence, so a line that describes a later scene while an earlier scene is showing is wrong.",
     "Refer to each character consistently by their visible appearance (for example clothing or hair) so the viewer can tell who is who. Do NOT invent character names, relationships, places, motives, or events that are not in the transcript or frames.",
     ...SUMMARY_STYLE,
-    "Output ONLY the Burmese narration in Myanmar Unicode script. Prefix EVERY line with the time that line should start playing, like [0:00] or [1:23], matched to the frame timestamps so the line describes the scene on screen at that moment. One short line per timestamp, a new timestamp every 4 to 6 seconds, covering the whole segment. Never output Georgian, Russian, English or any other language or script. No markdown, no headings, no explanations.",
+    "Length is critical for sync: the narration is spoken at 1.3x speed over the video. Each line must be at most 45 Burmese characters so it finishes before the next timestamp, and the whole script must be short enough to finish within the segment. Prefer fewer, shorter lines over covering every detail.",
+    "Output ONLY the Burmese narration in Myanmar Unicode script. Prefix EVERY line with the time that line should start playing, like [0:00] or [1:23], matched to the frame timestamps so the line describes the scene on screen at that moment. One short line per timestamp, a new timestamp every 4 to 8 seconds, covering the whole segment. Never output Georgian, Russian, English or any other language or script. No markdown, no headings, no explanations.",
   ].join("\n"),
 };
 
@@ -156,7 +127,7 @@ export default async function handler(req, res) {
     return sendError(res, 500, MISSING_KEY_MESSAGE);
   }
 
-  const prompt = buildPrompt(mode, Boolean(transcript), body.segmentSeconds, body.speed);
+  const prompt = transcript ? TRANSCRIPT_PROMPTS[mode] : PROMPTS[mode];
   const content = [{ type: "text", text: prompt }];
   if (transcript) {
     content.push({
