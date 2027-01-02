@@ -908,8 +908,10 @@ export function parseTimedScript(text) {
   for (const line of lines) {
     const m = line.match(/^\[(\d{1,3}):([0-5]\d)(?:\.(\d))?\]\s*(.+)$/);
     if (!m) return null;
-    const start = Number(m[1]) * 60 + Number(m[2]) + (m[3] ? Number(m[3]) / 10 : 0);
-    if (out.length && start <= out[out.length - 1].start) return null;
+    let start = Number(m[1]) * 60 + Number(m[2]) + (m[3] ? Number(m[3]) / 10 : 0);
+    // Duplicate/near timestamps (e.g. two lines at [1:03]) must not reject
+    // the whole script — nudge forward so TTS never reads the numbers aloud.
+    if (out.length && start <= out[out.length - 1].start) start = out[out.length - 1].start + 0.1;
     out.push({ start, text: m[4].trim() });
   }
   return out.length >= 2 ? out : null;

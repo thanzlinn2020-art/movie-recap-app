@@ -1350,7 +1350,7 @@ $("generateTtsBtn").addEventListener("click", async () => {
   }
   const chunks = timedLines
     ? timedGroups.map((g) => g.text)
-    : splitTextChunks(text, TTS_CHUNK_CHARS);
+    : splitTextChunks(stripTimedScript(text), TTS_CHUNK_CHARS);
   const btn = $("generateTtsBtn");
   btn.disabled = true;
   btn.textContent = "အသံ ထုတ်နေပါတယ်… ခဏစောင့်ပါ";
