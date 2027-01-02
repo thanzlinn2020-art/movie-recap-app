@@ -2996,7 +2996,7 @@ $("easyGenerateBtn").addEventListener("click", async () => {
     }
     $("trimStart").value = "0";
     $("trimEnd").value = String(segmentLength());
-    $("videoSpeedSync").checked = true;
+    $("videoSpeedSync").checked = false; // full-duration output by default
     $("burnSubtitles").checked = true;
     refreshTrimLabels();
     updateSubtitlePreview();
