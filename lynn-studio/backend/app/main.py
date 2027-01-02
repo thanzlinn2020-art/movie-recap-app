@@ -36,7 +36,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response as _Resp
 class _PasswordGate(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
-        pw = os.environ.get("LYNN_PASSWORD", "")
+        pw = os.environ.get("LYNN_PASSWORD", "") if os.environ.get("LYNN_REQUIRE_PASSWORD") == "1" else ""
         if pw and request.url.path != "/api/health":
             auth = request.headers.get("authorization", "")
             ok = False
