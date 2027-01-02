@@ -536,12 +536,25 @@ app.post("/api/projects/:id/voice", async (req, res) => {
   try {
     for (let i = 0; i < part.lines.length; i++) {
       if (onlyIndex !== null && i !== onlyIndex) continue;
-      const mp3 = await synthesizeEdgeTts({
-        text: toPhonetic(part.lines[i].text), voice, speed,
-      });
+      // Auto-fit: tight slots get a faster TTS rate up front; if the clip
+      // still overflows its window, retry once at max rate before giving up.
+      const line = part.lines[i];
+      const slotMs = Math.max(400, ((line.end ?? (part.lines[i + 1]?.time ?? line.time + 4)) - line.time) * 1000);
+      const estMs = Math.max(600, (line.text || "").length / 8 * 1000);
+      let lineSpeed = speed;
+      if (estMs > slotMs) lineSpeed = Math.min(1.5, Math.max(speed, speed * estMs / slotMs));
       const file = path.join(dir, `line-${i}.mp3`);
+      let mp3 = await synthesizeEdgeTts({ text: toPhonetic(line.text), voice, speed: lineSpeed });
       await fsp.writeFile(file, mp3);
-      files[i] = { file: `${part.dir ? part.dir + "/" : ""}voice/line-${i}.mp3`, duration: await probeDuration(file) };
+      let dur = await probeDuration(file);
+      const windowMs = Math.max(slotMs, ((part.lines[i + 1]?.time ?? part.duration) - line.time) * 1000);
+      if (dur * 1000 > windowMs * 1.35 && lineSpeed < 1.5) {
+        mp3 = await synthesizeEdgeTts({ text: toPhonetic(line.text), voice, speed: 1.5 });
+        await fsp.writeFile(file, mp3);
+        dur = await probeDuration(file);
+        lineSpeed = 1.5;
+      }
+      files[i] = { file: `${part.dir ? part.dir + "/" : ""}voice/line-${i}.mp3`, duration: dur, speed: lineSpeed };
     }
   } catch (e) {
     console.error("Edge TTS failed", e.message);

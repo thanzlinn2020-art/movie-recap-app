@@ -14,7 +14,8 @@ import { run } from "./ffmpeg.js";
 
 export const CHARS_PER_SECOND = 8;      // natural Burmese TTS pace (chars)
 export const SYLLABLES_PER_SECOND = 4.2; // approx Burmese syllables at that pace
-export const MAX_PACE_FACTOR = 1.35;     // micro-pacing ceiling (atempo)
+export const MAX_PACE_FACTOR = 1.35;
+export const SHORT_SLOT_PACE_FACTOR = 1.55; // tiny slots: TTS has a minimum duration     // micro-pacing ceiling (atempo)
 export const VAD_SNAP_TOLERANCE_S = 0.3; // snap boundary within ±300ms
 export const SILENCE_MERGE_LIMIT_S = 0.6; // never merge across silence >600ms
 
@@ -148,8 +149,9 @@ export function fitDecision({ ttsMs, startMs, endMs, locked = true, nextStartMs 
     return { fit: "padded", pace_factor: 1, placed_end_ms: startMs + tts, overflow_ms: 0 };
   }
   const ratio = tts / slotMs;
+  const paceCeiling = slotMs < 1500 ? SHORT_SLOT_PACE_FACTOR : MAX_PACE_FACTOR;
   if (locked) {
-    if (ratio <= MAX_PACE_FACTOR) {
+    if (ratio <= paceCeiling) {
       return { fit: "paced", pace_factor: r2(ratio * 100) / 100, placed_end_ms: endMs, overflow_ms: 0 };
     }
     // Locked start never moves, but following SILENCE (until next segment
@@ -159,13 +161,13 @@ export function fitDecision({ ttsMs, startMs, endMs, locked = true, nextStartMs 
       return { fit: "gap", pace_factor: 1, placed_end_ms: startMs + tts, overflow_ms: 0 };
     }
     const gapRatio = tts / gapMs;
-    if (gapRatio <= MAX_PACE_FACTOR) {
+    if (gapRatio <= paceCeiling) {
       return { fit: "gap", pace_factor: r2(gapRatio * 100) / 100, placed_end_ms: startMs + gapMs, overflow_ms: 0 };
     }
     return {
       fit: "overflow", pace_factor: r2(gapRatio * 100) / 100,
-      placed_end_ms: startMs + Math.round(tts / MAX_PACE_FACTOR),
-      overflow_ms: Math.round(tts / MAX_PACE_FACTOR) - gapMs,
+      placed_end_ms: startMs + Math.round(tts / paceCeiling),
+      overflow_ms: Math.round(tts / paceCeiling) - gapMs,
     };
   }
   const availMs = Math.max(slotMs, (nextStartMs ?? endMs) - startMs);
@@ -173,13 +175,13 @@ export function fitDecision({ ttsMs, startMs, endMs, locked = true, nextStartMs 
     return { fit: "spill", pace_factor: 1, placed_end_ms: startMs + tts, overflow_ms: 0 };
   }
   const spillRatio = tts / availMs;
-  if (spillRatio <= MAX_PACE_FACTOR) {
+  if (spillRatio <= paceCeiling) {
     return { fit: "spill", pace_factor: r2(spillRatio * 100) / 100, placed_end_ms: startMs + availMs, overflow_ms: 0 };
   }
   return {
     fit: "overflow", pace_factor: r2(spillRatio * 100) / 100,
-    placed_end_ms: startMs + Math.round(tts / MAX_PACE_FACTOR),
-    overflow_ms: Math.round(tts / MAX_PACE_FACTOR) - availMs,
+    placed_end_ms: startMs + Math.round(tts / paceCeiling),
+    overflow_ms: Math.round(tts / paceCeiling) - availMs,
   };
 }
 
