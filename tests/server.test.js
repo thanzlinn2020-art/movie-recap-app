@@ -519,7 +519,7 @@ test("callGemini skips a model that just returned 503 on the next request", asyn
 });
 
 
-import scriptHandler, { isMostlyMyanmar, isMostlyLang, cleanBurmeseScript, cleanLangScript, buildScriptPrompt } from "../api/script.js";
+import scriptHandler, { isMostlyMyanmar, isMostlyLang, cleanBurmeseScript, cleanLangScript, buildScriptPrompt, scriptLengthGuide } from "../api/script.js";
 
 test("script handler labels frames with timestamps and asks for chronological narration", async () => {
   const oldFetch = globalThis.fetch;
@@ -556,7 +556,7 @@ test("script handler labels frames with timestamps and asks for chronological na
     assert.ok(texts[0].includes("Never mention an event"));
     assert.ok(texts[0].includes("COMPLETE Burmese sentence"));
     assert.ok(texts[0].includes("NEVER output sentence fragments"));
-    assert.ok(texts[0].includes("NO punctuation marks"));
+    assert.ok(texts[0].includes("Pause marks only"));
     // Frame labels sit immediately before their images.
     const labelIdx = content.findIndex((c) => c.text?.includes("[Frame at 2:05"));
     assert.equal(content[labelIdx + 1].type, "image");
@@ -681,4 +681,54 @@ test("language prompts, cleaning and validation per chosen language", () => {
   // Thai/Japanese/English text survives cleaning; Burmese keeps speaker label.
   assert.equal(cleanLangScript("[0:03] (A) สวัสดีครับ!"), "[0:03] (A) สวัสดีครับ!");
   assert.equal(cleanBurmeseScript("[0:03] (A) မင်္ဂလာပါ!"), "[0:03] (A) မင်္ဂလာပါ!");
+});
+
+test("full-duration guide targets ~7.5 Burmese chars/sec at 1.0x", () => {
+  const g = scriptLengthGuide(180, "my");
+  assert.equal(g.targetChars, 1350);
+  assert.ok(g.minChars < 1350 && g.maxChars > 1350);
+  assert.equal(g.firstStamp, "[0:00]");
+  assert.equal(g.lastStamp, "[2:56]");
+  assert.ok(g.minLines >= 36 && g.maxLines <= 60);
+  // Chunk window inside a longer segment: fill only that slice, absolute stamps.
+  const chunk = scriptLengthGuide(180, "my", 55, 55);
+  assert.equal(chunk.targetChars, 413);
+  assert.equal(chunk.firstStamp, "[0:55]");
+  assert.equal(chunk.endStamp, "[1:50]");
+  // Missing/invalid duration falls back to a 60s segment.
+  assert.equal(scriptLengthGuide(undefined, "my").targetChars, 450);
+  assert.equal(scriptLengthGuide("junk", "my").segmentSeconds, 60);
+});
+
+test("prompts demand full-duration scripts in both modes, no shortening rules", () => {
+  for (const mode of ["translate", "summary"]) {
+    for (const hasTranscript of [false, true]) {
+      const prompt = buildScriptPrompt(mode, "my", hasTranscript, 180);
+      assert.ok(prompt.includes("FULL-DURATION RULE"), mode);
+      assert.ok(prompt.includes("180 seconds"), mode);
+      assert.ok(prompt.includes("about 1350 Burmese characters"), mode);
+      assert.ok(prompt.includes("one line every 3 to 5 seconds"), mode);
+      assert.ok(prompt.includes("[2:56]"), mode);
+      assert.ok(!prompt.includes("Prefer fewer, shorter lines"), mode);
+      assert.ok(!prompt.includes("at most 45 Burmese characters"), mode);
+      assert.ok(!prompt.includes("1.3x speed"), mode);
+      // Phonetic + pause rules kept for Burmese.
+      assert.ok(prompt.includes("PRONUNCIATION SPELLING"), mode);
+      assert.ok(prompt.includes("PAUSE MARKS"), mode);
+    }
+  }
+  // Translate: all dialogue + (N) narration in silent gaps, speaker labels kept.
+  const tr = buildScriptPrompt("translate", "my", false, 180);
+  assert.ok(tr.includes("SPEAKER SEPARATION"));
+  assert.ok(tr.includes("(N)"));
+  assert.ok(tr.includes("never invent plot"));
+  assert.ok(!tr.includes("[စကားပြောသံ မပါပါ]"));
+  // Chunk call: window + offset stated with absolute timestamps.
+  const chunkPrompt = buildScriptPrompt("translate", "my", false, 180, 110, 55);
+  assert.ok(chunkPrompt.includes("[1:50] to [2:45]"));
+  assert.ok(chunkPrompt.includes("about 413 Burmese characters"));
+  // Other languages keep full-duration rule without Burmese phonetic rules.
+  const th = buildScriptPrompt("summary", "th", false, 120);
+  assert.ok(th.includes("FULL-DURATION RULE"));
+  assert.ok(!th.includes("PRONUNCIATION SPELLING"));
 });

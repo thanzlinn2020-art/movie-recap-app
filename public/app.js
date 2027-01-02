@@ -965,7 +965,7 @@ $("generateScriptBtn").addEventListener("click", async () => {
     const notes = [];
     if (transcript) {
       showStatus(`${partLabel()} အတွက် Gemini AI ဆီ ပို့ပြီး စာသား ထုတ်နေပါတယ်…`, "info", true);
-      script = await callScriptApi({ mode, lang, consent: true, frames, transcript });
+      script = await callScriptApi({ mode, lang, consent: true, frames, transcript, segmentSeconds: segmentLength() });
       notes.push(transcriptProvider === "groq"
         ? "Groq နဲ့ အသံကို စာသားပြောင်းပြီး Gemini က ရေးပေးတာပါ။"
         : "AssemblyAI နဲ့ အသံကို စာသားပြောင်းပြီး Gemini က ရေးပေးတာပါ။");
@@ -981,7 +981,8 @@ $("generateScriptBtn").addEventListener("click", async () => {
       let firstError = null;
       for (let i = 0; i < audioChunks.length; i++) {
         const chunk = audioChunks[i];
-        if (!chunk.audio && mode === "translate") continue; // silent: no dialogue
+        // Silent chunks are NOT skipped: the server fills them with (N)
+        // narration from the frames so the voice has no long gaps.
         showStatus(
           audioChunks.length > 1
             ? `Gemini AI ဆီ ပို့ပြီး စာသား ထုတ်နေပါတယ်… အသံအပိုင်း ${i + 1}/${audioChunks.length}`
@@ -996,6 +997,9 @@ $("generateScriptBtn").addEventListener("click", async () => {
             consent: true,
             frames: chunkFrames.length ? chunkFrames : frames.slice(0, 2),
             audio: chunk.audio,
+            segmentSeconds: segmentLength(),
+            segmentOffsetSeconds: chunk.start,
+            windowSeconds: chunk.duration,
           }));
         } catch (err) {
           failedChunks++;
@@ -1013,7 +1017,7 @@ $("generateScriptBtn").addEventListener("click", async () => {
     } else {
       // Frames only (no usable audio).
       showStatus(`${partLabel()} အတွက် Gemini AI ဆီ ပို့ပြီး စာသား ထုတ်နေပါတယ်…`, "info", true);
-      script = await callScriptApi({ mode, lang, consent: true, frames, audio: null });
+      script = await callScriptApi({ mode, lang, consent: true, frames, audio: null, segmentSeconds: segmentLength() });
     }
 
     $("scriptText").value = script;
