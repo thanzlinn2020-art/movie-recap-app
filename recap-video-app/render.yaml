@@ -1,0 +1,15 @@
+# Render Blueprint — Lynn Recap Video App (Docker + FFmpeg)
+# Apply: Render Dashboard > New > Blueprint > select this repo.
+# If the repo already has a blueprint at its root, create a Web Service manually:
+#   Runtime: Docker, Root Directory: recap-video-app, Plan: Free,
+#   then add GEMINI_API_KEY in Environment.
+services:
+  - type: web
+    name: lynn-recap-video
+    runtime: docker
+    rootDir: recap-video-app
+    plan: free
+    autoDeploy: true
+    envVars:
+      - key: GEMINI_API_KEY
+        sync: false
