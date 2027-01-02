@@ -1,0 +1,384 @@
+"""LYNN STUDIO — Burmese Movie Recap Studio (FastAPI backend)."""
+import json, logging, os, re, shutil, threading, time, uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from .services import ai, tts, video
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+log = logging.getLogger("lynn-studio")
+
+ROOT = Path(__file__).resolve().parents[2]
+STORAGE = ROOT / "storage"
+PROJECTS = STORAGE / "projects"
+FRONTEND = ROOT / "frontend"
+for d in [PROJECTS, STORAGE/"uploads", STORAGE/"audio", STORAGE/"subtitles", STORAGE/"exports"]:
+    d.mkdir(parents=True, exist_ok=True)
+
+# load .env (simple, no dependency; never log values)
+for env_file in [ROOT/".env", ROOT/"backend"/".env"]:
+    if env_file.exists():
+        for line in env_file.read_text().splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1); os.environ.setdefault(k.strip(), v.strip().strip('"'))
+
+app = FastAPI(title="LYNN STUDIO", version="1.0.0")
+# Optional password gate for public tunnel access: set LYNN_PASSWORD in .env.
+# Browser prompts for username (any) + this password. Health stays open.
+import base64, secrets
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import Response as _Resp
+class _PasswordGate(BaseHTTPMiddleware):
+    async def dispatch(self, request, call_next):
+        pw = os.environ.get("LYNN_PASSWORD", "")
+        if pw and request.url.path != "/api/health":
+            auth = request.headers.get("authorization", "")
+            ok = False
+            if auth.startswith("Basic "):
+                try:
+                    decoded = base64.b64decode(auth[6:]).decode()
+                    ok = secrets.compare_digest(decoded.split(":", 1)[-1], pw)
+                except Exception:
+                    ok = False
+            if not ok:
+                return _Resp("Password required", status_code=401,
+                             headers={"WWW-Authenticate": 'Basic realm="LYNN STUDIO"'})
+        return await call_next(request)
+app.add_middleware(_PasswordGate)
+ALLOWED_EXT = {".mp4",".mov",".mkv",".avi",".webm"}
+MAX_BYTES = int(os.environ.get("MAX_UPLOAD_MB","2048")) * 1024 * 1024
+ID_RE = re.compile(r"^[a-f0-9]{12}$")
+JOBS = {}  # job_id -> dict (in-memory; project.json persists results)
+
+def now(): return datetime.now(timezone.utc).isoformat()
+def pdir(pid):
+    if not ID_RE.match(pid or ""): raise HTTPException(400, "Invalid project id.")
+    return PROJECTS / pid
+def load(pid):
+    f = pdir(pid) / "project.json"
+    if not f.exists(): raise HTTPException(404, "Project not found.")
+    return json.loads(f.read_text())
+def save(p):
+    p["updated_at"] = now()
+    (pdir(p["id"]) / "project.json").write_text(json.dumps(p, ensure_ascii=False, indent=1))
+    return p
+def public(p):
+    q = dict(p); q["has_video"] = bool(p.get("video_file")); q["has_voice"] = bool(p.get("voice_file"))
+    q["has_export"] = bool(p.get("export_file")); return q
+
+def run_job(pid, kind, fn):
+    jid = uuid.uuid4().hex[:12]
+    job = {"job_id":jid,"project_id":pid,"kind":kind,"status":"queued","progress":0,
+           "message":"Queued","created_at":now(),"updated_at":now(),"_proc":{}}
+    JOBS[jid] = job
+    def work():
+        job.update(status="processing", message="Processing", updated_at=now())
+        try:
+            fn(job)
+            if job["status"] != "cancelled":
+                job.update(status="completed", progress=100, message="Complete", updated_at=now())
+        except Exception as e:
+            if job["status"] == "cancelled":
+                job.update(message="Cancelled", updated_at=now())
+            else:
+                log.exception("job %s failed", kind)
+                job.update(status="failed", message=str(e), updated_at=now())
+                try:
+                    p = load(pid); p["status"] = "Failed"; save(p)
+                except Exception: pass
+    threading.Thread(target=work, daemon=True).start()
+    return {k:v for k,v in job.items() if not k.startswith("_")}
+
+@app.exception_handler(Exception)
+async def unhandled(_, exc):
+    if isinstance(exc, HTTPException):
+        return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+    log.exception("unhandled")
+    return JSONResponse({"detail":"Something went wrong. Please retry."}, status_code=500)
+
+@app.get("/api/health")
+def health():
+    return {"ok":True,"service":"LYNN STUDIO",
+            "ffmpeg": bool(shutil.which("ffmpeg")),"ffprobe": bool(shutil.which("ffprobe")),
+            "gemini_configured": bool(os.environ.get("GEMINI_API_KEY")),
+            "groq_configured": bool(os.environ.get("GROQ_API_KEY"))}
+
+class ProjectIn(BaseModel): name: str = "Untitled Project"
+@app.post("/api/projects")
+def create_project(body: ProjectIn):
+    pid = uuid.uuid4().hex[:12]; pdir(pid).mkdir(parents=True)
+    p = {"id":pid,"name":(body.name or "Untitled Project")[:120],"status":"Draft",
+         "created_at":now(),"updated_at":now(),"video_file":None,"video_info":None,
+         "transcript":[],"script":"","voice_file":None,"voice_settings":{"voice":"Thiha","speed":1.3,"volume":100},
+         "subtitles":[],"subtitle_style":{"size":28,"position":"bottom","bg_opacity":0},
+         "audio_settings":{"original_on":True,"original_volume":10,"voice_volume":100,"bgm_on":False,"bgm_volume":15},
+         "bgm_file":None,"export_file":None,
+         "export_settings":{"resolution":"720p","aspect":"9:16","fps":30,"trim_start":0,"trim_end":None}}
+    save(p); log.info("project created %s", pid); return public(p)
+
+@app.get("/api/projects")
+def list_projects():
+    out = []
+    for d in sorted(PROJECTS.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True):
+        f = d / "project.json"
+        if f.exists():
+            try: out.append(public(json.loads(f.read_text())))
+            except Exception: pass
+    return out
+
+@app.get("/api/projects/{pid}")
+def get_project(pid: str): return public(load(pid))
+
+@app.delete("/api/projects/{pid}")
+def delete_project(pid: str):
+    shutil.rmtree(pdir(pid), ignore_errors=True); return {"ok":True}
+
+@app.post("/api/projects/{pid}/upload")
+async def upload(pid: str, file: UploadFile = File(...)):
+    p = load(pid)
+    ext = Path(file.filename or "").suffix.lower()
+    if ext not in ALLOWED_EXT:
+        raise HTTPException(400, f"Unsupported format {ext}. Use MP4, MOV, MKV, AVI or WEBM.")
+    dst = pdir(pid) / f"source{ext}"; size = 0
+    with open(dst, "wb") as f:
+        while chunk := await file.read(1024*1024):
+            size += len(chunk)
+            if size > MAX_BYTES:
+                f.close(); dst.unlink(missing_ok=True)
+                raise HTTPException(413, "File too large.")
+            f.write(chunk)
+    try:
+        info = video.probe_video(str(dst))
+    except video.VideoError as e:
+        dst.unlink(missing_ok=True); raise HTTPException(400, str(e))
+    info["filename"] = Path(file.filename).name
+    p.update(video_file=dst.name, video_info=info, status="Ready")
+    video.make_thumbnail(str(dst), str(pdir(pid)/"thumb.jpg"))
+    log.info("upload %s %s bytes", pid, size); return public(save(p))
+
+@app.get("/api/projects/{pid}/video-info")
+def video_info(pid: str):
+    p = load(pid)
+    if not p.get("video_info"): raise HTTPException(404, "No video uploaded yet.")
+    return p["video_info"]
+
+@app.get("/api/projects/{pid}/media/{kind}")
+def media(pid: str, kind: str):
+    p = load(pid)
+    names = {"video":p.get("video_file"),"voice":p.get("voice_file"),
+             "export":p.get("export_file"),"thumb":"thumb.jpg","bgm":p.get("bgm_file")}
+    name = names.get(kind)
+    if not name: raise HTTPException(404, "File not found.")
+    f = pdir(pid) / Path(name).name
+    if not f.exists(): raise HTTPException(404, "File not found.")
+    return FileResponse(f)
+
+@app.post("/api/projects/{pid}/extract-audio")
+def extract_audio(pid: str):
+    p = load(pid)
+    if not p.get("video_file"): raise HTTPException(400, "Upload a video first.")
+    def fn(job):
+        job["message"] = "Extracting audio"
+        video.extract_audio(str(pdir(pid)/p["video_file"]), str(pdir(pid)/"audio.wav"))
+    return run_job(pid, "extract-audio", fn)
+
+@app.post("/api/projects/{pid}/transcribe")
+def transcribe(pid: str):
+    p = load(pid)
+    if not p.get("video_file"): raise HTTPException(400, "Upload a video first.")
+    def fn(job):
+        job.update(progress=20, message="Extracting audio")
+        audio = pdir(pid)/"audio.wav"
+        video.extract_audio(str(pdir(pid)/p["video_file"]), str(audio))
+        job.update(progress=50, message="Transcribing (Groq Whisper)")
+        segs = ai.transcribe_groq(str(audio))
+        q = load(pid); q["transcript"] = segs; q["status"] = "Ready"; save(q)
+    return run_job(pid, "transcribe", fn)
+
+class TranscriptIn(BaseModel): segments: list
+@app.put("/api/projects/{pid}/transcript")
+def put_transcript(pid: str, body: TranscriptIn):
+    p = load(pid); segs = []
+    for i, s in enumerate(body.segments[:5000]):
+        segs.append({"id":i+1,"start":max(0,float(s.get("start",0))),"end":max(0,float(s.get("end",0))),
+                     "text":str(s.get("text",""))[:2000],"speaker":str(s.get("speaker",""))[:60]})
+    p["transcript"] = segs; return public(save(p))
+
+class RecapIn(BaseModel):
+    style: str = "Cinematic"; intensity: str = "Medium"; length: str = "Medium"; action: str = "generate"
+@app.post("/api/projects/{pid}/recap")
+def recap(pid: str, body: RecapIn):
+    p = load(pid)
+    source = "\n".join(s["text"] for s in p.get("transcript",[]))
+    def fn(job):
+        job.update(progress=30, message="Writing Burmese recap (Gemini)")
+        script = ai.generate_recap(source, body.style, body.intensity, body.length,
+                                   body.action, load(pid).get("script",""))
+        q = load(pid); q["script"] = script; save(q)
+    return run_job(pid, "recap", fn)
+
+class ScriptIn(BaseModel): script: str
+@app.put("/api/projects/{pid}/recap")
+def put_script(pid: str, body: ScriptIn):
+    p = load(pid); p["script"] = body.script[:60000]; return public(save(p))
+
+class VoiceIn(BaseModel):
+    voice: str = "Thiha"; speed: float = 1.3; volume: int = 100; provider: str = "edge"
+@app.post("/api/projects/{pid}/voiceover")
+def voiceover(pid: str, body: VoiceIn):
+    p = load(pid)
+    text = " ".join(l.strip() for l in p.get("script","").splitlines() if l.strip())
+    if not text: raise HTTPException(400, "Script is empty. Write or generate the recap script first.")
+    def fn(job):
+        job.update(progress=30, message=f"Generating Burmese voice ({body.voice})")
+        out = pdir(pid)/"voice.mp3"
+        # chunk long scripts to stay within provider limits, then concat with ffmpeg
+        chunks, cur = [], ""
+        for line in text.split(". "):
+            if len(cur) + len(line) > 1200 and cur: chunks.append(cur); cur = line
+            else: cur = (cur + " " + line).strip()
+        if cur: chunks.append(cur)
+        if len(chunks) == 1:
+            tts.get_provider(body.provider).synthesize(chunks[0], body.voice, body.speed, str(out))
+        else:
+            parts = []
+            for i, c in enumerate(chunks):
+                part = pdir(pid)/f"voice_part{i}.mp3"
+                tts.get_provider(body.provider).synthesize(c, body.voice, body.speed, str(part))
+                parts.append(part)
+                job["progress"] = 30 + int(60*(i+1)/len(chunks))
+            lst = pdir(pid)/"voice_list.txt"
+            lst.write_text("\n".join(f"file '{x.name}'" for x in parts))
+            video._run(["ffmpeg","-y","-f","concat","-safe","0","-i",str(lst),"-c","copy",str(out)])
+        q = load(pid); q["voice_file"] = "voice.mp3"
+        q["voice_settings"] = {"voice":body.voice,"speed":body.speed,"volume":body.volume}; save(q)
+    return run_job(pid, "voiceover", fn)
+
+def srt_time(s):
+    s = max(0.0, s); h = int(s//3600); m = int(s%3600//60); sec = s%60
+    return f"{h:02d}:{m:02d}:{sec:06.3f}".replace(".", ",")
+def build_srt(cues):
+    return "\n\n".join(f"{i+1}\n{srt_time(c['start'])} --> {srt_time(c['end'])}\n{c['text']}"
+                        for i, c in enumerate(cues)) + "\n"
+
+@app.post("/api/projects/{pid}/subtitles")
+def make_subtitles(pid: str):
+    p = load(pid)
+    lines = [l.strip() for l in p.get("script","").splitlines() if l.strip()]
+    if not lines: raise HTTPException(400, "Script is empty.")
+    total = (p.get("video_info") or {}).get("duration") or 60
+    if p.get("voice_file") and (pdir(pid)/p["voice_file"]).exists():
+        try: total = video.probe_video(str(pdir(pid)/p["voice_file"]))["duration"] or total
+        except Exception: pass
+    weights = [max(4, len(l)) for l in lines]; tw = sum(weights); t = 0.0; cues = []
+    for l, w in zip(lines, weights):
+        d = total * w / tw; cues.append({"start":round(t,3),"end":round(t+d,3),"text":l}); t += d
+    p["subtitles"] = cues
+    (pdir(pid)/"subtitles.srt").write_text(build_srt(cues), encoding="utf-8")
+    return public(save(p))
+
+class SubsIn(BaseModel): cues: list; style: dict | None = None
+@app.put("/api/projects/{pid}/subtitles")
+def put_subtitles(pid: str, body: SubsIn):
+    p = load(pid); cues = []
+    for c in body.cues[:5000]:
+        cues.append({"start":max(0,float(c.get("start",0))),"end":max(0,float(c.get("end",0))),
+                     "text":str(c.get("text",""))[:500]})
+    p["subtitles"] = cues
+    if body.style: p["subtitle_style"].update(body.style)
+    (pdir(pid)/"subtitles.srt").write_text(build_srt(cues), encoding="utf-8")
+    return public(save(p))
+
+@app.get("/api/projects/{pid}/subtitles.srt")
+def download_srt(pid: str):
+    p = load(pid); f = pdir(pid)/"subtitles.srt"
+    if not f.exists():
+        if p.get("subtitles"): f.write_text(build_srt(p["subtitles"]), encoding="utf-8")
+        else: raise HTTPException(404, "No subtitles yet. Generate them first.")
+    return FileResponse(f, media_type="text/plain", filename=f"{p['name']}.srt")
+
+@app.post("/api/projects/{pid}/bgm")
+async def upload_bgm(pid: str, file: UploadFile = File(...)):
+    p = load(pid); ext = Path(file.filename or "").suffix.lower()
+    if ext not in {".mp3",".wav",".m4a",".ogg"}: raise HTTPException(400, "BGM must be MP3/WAV/M4A/OGG.")
+    dst = pdir(pid)/f"bgm{ext}"; dst.write_bytes(await file.read())
+    p["bgm_file"] = dst.name; p["audio_settings"]["bgm_on"] = True
+    return public(save(p))
+
+class RenderIn(BaseModel):
+    resolution: str = "720p"; aspect: str = "9:16"; fps: int = 30
+    trim_start: float = 0; trim_end: float | None = None
+    original_volume: int = 10; voice_volume: int = 100
+    bgm_on: bool = False; bgm_volume: int = 15; burn_subtitles: bool = True
+@app.post("/api/projects/{pid}/render")
+def render(pid: str, body: RenderIn):
+    p = load(pid)
+    if not p.get("video_file"): raise HTTPException(400, "Upload a video first.")
+    sizes = {("720p","16:9"):(1280,720),("720p","9:16"):(720,1280),("720p","1:1"):(720,720),
+             ("1080p","16:9"):(1920,1080),("1080p","9:16"):(1080,1920),("1080p","1:1"):(1080,1080)}
+    w, h = sizes.get((body.resolution, body.aspect), (720,1280))
+    fps = body.fps if body.fps in (24,25,30,60) else 30
+    def fn(job):
+        job.update(progress=5, message="Preparing render")
+        q = load(pid)
+        srt = pdir(pid)/"subtitles.srt"
+        if body.burn_subtitles and q.get("subtitles"):
+            srt.write_text(build_srt(q["subtitles"]), encoding="utf-8")
+        out = pdir(pid)/"export.mp4"
+        style = q.get("subtitle_style",{})
+        video.render_final_video(
+            str(pdir(pid)/q["video_file"]), str(out),
+            voice=str(pdir(pid)/q["voice_file"]) if q.get("voice_file") else None,
+            bgm=str(pdir(pid)/q["bgm_file"]) if (body.bgm_on and q.get("bgm_file")) else None,
+            srt=str(srt) if (body.burn_subtitles and srt.exists()) else None,
+            width=w, height=h, fps=fps, trim_start=max(0,body.trim_start), trim_end=body.trim_end,
+            orig_vol=max(0,min(100,body.original_volume))/100,
+            voice_vol=max(0,min(100,body.voice_volume))/100,
+            bgm_vol=max(0,min(100,body.bgm_volume))/100,
+            sub_size=int(style.get("size",28)), sub_pos=style.get("position","bottom"),
+            sub_bg=float(style.get("bg_opacity",0)),
+            progress_cb=lambda pct: job.update(progress=pct, message=f"Rendering {pct}%"),
+            proc_holder=job["_proc"])
+        q = load(pid); q["export_file"] = "export.mp4"; q["status"] = "Exported"
+        q["export_settings"] = body.model_dump(); save(q)
+        shutil.copy(out, STORAGE/"exports"/f"{pid}.mp4")
+    return run_job(pid, "render", fn)
+
+@app.get("/api/projects/{pid}/status")
+def status(pid: str):
+    load(pid)
+    jobs = [{k:v for k,v in j.items() if not k.startswith("_")}
+            for j in JOBS.values() if j["project_id"] == pid]
+    return {"project": public(load(pid)), "jobs": sorted(jobs, key=lambda x: x["created_at"])}
+
+@app.post("/api/jobs/{jid}/cancel")
+def cancel(jid: str):
+    job = JOBS.get(jid)
+    if not job: raise HTTPException(404, "Job not found.")
+    job["status"] = "cancelled"
+    proc = job.get("_proc",{}).get("proc")
+    if proc and proc.poll() is None: proc.kill()
+    return {k:v for k,v in job.items() if not k.startswith("_")}
+
+@app.get("/api/projects/{pid}/download")
+def download(pid: str):
+    p = load(pid); f = pdir(pid)/"export.mp4"
+    if not f.exists(): raise HTTPException(404, "No export yet. Render first.")
+    return FileResponse(f, media_type="video/mp4", filename=f"{p['name']}-recap.mp4")
+
+class SettingsIn(BaseModel): audio_settings: dict | None = None; export_settings: dict | None = None
+@app.put("/api/projects/{pid}/settings")
+def settings(pid: str, body: SettingsIn):
+    p = load(pid)
+    if body.audio_settings: p["audio_settings"].update(body.audio_settings)
+    if body.export_settings: p["export_settings"].update(body.export_settings)
+    return public(save(p))
+
+if FRONTEND.exists():
+    app.mount("/", StaticFiles(directory=FRONTEND, html=True), name="frontend")

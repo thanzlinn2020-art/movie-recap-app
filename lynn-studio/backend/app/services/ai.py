@@ -1,0 +1,100 @@
+"""AI services: Gemini recap + Groq transcription. Keys from env only."""
+import os, re, json, urllib.request, urllib.error
+
+class AIError(Exception): pass
+
+STYLES = ["Cinematic","Fast Viral","Emotional","Mystery","Action","Romance","Revenge","Documentary"]
+
+def _post_json(url, payload, headers, timeout=120):
+    req = urllib.request.Request(url, data=json.dumps(payload).encode(),
+        headers={"Content-Type":"application/json", **headers}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read().decode())
+    except urllib.error.HTTPError as e:
+        raise AIError(f"AI service error ({e.code}). Check API key/quota and retry.")
+    except Exception as e:
+        raise AIError(f"AI service unreachable: {e.__class__.__name__}. Check internet and retry.")
+
+def gemini_text(prompt):
+    key = os.environ.get("GEMINI_API_KEY","").strip()
+    if not key:
+        raise AIError("GEMINI_API_KEY မထည့်ရသေးပါ။ .env မှာ ထည့်ပါ၊ ဒါမှမဟုတ် script ကို ကိုယ်တိုင် ရေးထည့်ပါ။ "
+                      "(GEMINI_API_KEY not set — add it to .env or write the script manually.)")
+    model = os.environ.get("GEMINI_MODEL","gemini-2.5-flash")
+    data = _post_json(
+        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+        {"contents":[{"parts":[{"text":prompt}]}]}, {"x-goog-api-key":key})
+    try:
+        return data["candidates"][0]["content"]["parts"][0]["text"].strip()
+    except Exception:
+        raise AIError("AI returned no text. Please retry.")
+
+def clean_narration(text):
+    text = re.sub(r"[။,!?၊]", "", text)          # user rule: no punctuation in narration
+    text = re.sub(r"^\s*\[?\d+:\d{2}(?::\d{2})?\]?\s*", "", text, flags=re.M)
+    return "\n".join(l.strip() for l in text.splitlines() if l.strip())
+
+def generate_recap(source_text, style="Cinematic", intensity="Medium", length="Medium",
+                   action="generate", current_script=""):
+    if style not in STYLES: style = "Cinematic"
+    length_hint = {"Short":"about 40% of the source length","Medium":"about 70% of the source length",
+                   "Long":"close to the full source length"}.get(length,"a suitable length")
+    action_hint = {"generate":"Write the recap.","regenerate":"Write a fresh different version.",
+      "improve":"Improve flow and storytelling.","shorten":"Make it clearly shorter.",
+      "expand":"Expand with more story detail from the source.",
+      "dramatic":"Make it more dramatic and emotional.",
+      "conversational":"Make it more conversational and natural."}.get(action,"Write the recap.")
+    base = current_script if (action != "generate" and current_script.strip()) else source_text
+    if not base.strip():
+        raise AIError("No transcript or script yet. Transcribe first or paste the story/script manually.")
+    prompt = f"""You are a professional Burmese movie-recap narrator.
+{action_hint}
+Style: {style}. Narration intensity: {intensity}. Length: {length_hint}.
+Rules:
+- Myanmar Unicode only. Never Zawgyi, never English, never another script.
+- Natural spoken Burmese like a real recap narrator, NOT textbook/formal, NOT word-for-word translation.
+- Every line is ONE complete sentence (subject + finished verb ending), engaging, cinematic, easy to understand.
+- Strong hook in the first line. Keep characters, key events, relationships, cause/effect and twists.
+- Do NOT invent major events not supported by the source.
+- NO punctuation marks at all: no ။ , ? ! — one sentence per line, no timestamps, no headings, no markdown.
+Source:
+---
+{base[:30000]}
+---
+Output ONLY the Burmese narration lines."""
+    out = clean_narration(gemini_text(prompt))
+    myanmar = len(re.findall(r"[\u1000-\u109F]", out))
+    if myanmar < 20:
+        raise AIError("AI answered in the wrong language. Please retry.")
+    return out
+
+def transcribe_groq(audio_path):
+    key = os.environ.get("GROQ_API_KEY","").strip()
+    if not key:
+        raise AIError("GROQ_API_KEY မထည့်ရသေးပါ။ .env မှာ ထည့်ပါ၊ ဒါမှမဟုတ် transcript ကို ကိုယ်တိုင် ရေးထည့်ပါ။ "
+                      "(GROQ_API_KEY not set — add it to .env or enter the transcript manually.)")
+    import uuid
+    boundary = uuid.uuid4().hex
+    with open(audio_path,"rb") as f: audio = f.read()
+    parts = []
+    for name, val in [("model","whisper-large-v3-turbo"),("response_format","verbose_json")]:
+        parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{val}\r\n".encode())
+    parts.append((f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; "
+                  f"filename=\"audio.wav\"\r\nContent-Type: audio/wav\r\n\r\n").encode()+audio+b"\r\n")
+    parts.append(f"--{boundary}--\r\n".encode())
+    req = urllib.request.Request("https://api.groq.com/openai/v1/audio/transcriptions",
+        data=b"".join(parts), method="POST",
+        headers={"Authorization":f"Bearer {key}","Content-Type":f"multipart/form-data; boundary={boundary}"})
+    try:
+        with urllib.request.urlopen(req, timeout=300) as r:
+            data = json.loads(r.read().decode())
+    except urllib.error.HTTPError as e:
+        raise AIError(f"Transcription error ({e.code}). Check GROQ_API_KEY/quota and retry.")
+    except Exception as e:
+        raise AIError(f"Transcription unreachable: {e.__class__.__name__}.")
+    segs = data.get("segments") or []
+    if not segs and data.get("text"):
+        segs = [{"start":0,"end":0,"text":data["text"]}]
+    return [{"id":i+1,"start":float(s.get("start",0)),"end":float(s.get("end",0)),
+             "text":str(s.get("text","")).strip(),"speaker":""} for i,s in enumerate(segs)]
