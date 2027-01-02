@@ -29,7 +29,8 @@ recap-video-app/
 │   ├── index.js            # Express API, project storage, render queue (1 at a time)
 │   └── lib/
 │       ├── ffmpeg.js       # probe, frames/audio extract, render filter builders
-│       ├── gemini.js       # Gemini client + recap/translate script prompt
+│       ├── gemini.js       # Gemini client + recap script prompt
+│       ├── translate.js    # two-pass translate: audio analysis -> natural Burmese
 │       ├── edge-tts.js     # free Thiha/Nilar Edge TTS (no key)
 │       └── text.js         # script parsing, phonetic TTS spelling, SRT
 ├── tests/app.test.js       # node:test unit tests
@@ -78,6 +79,8 @@ npm test
 | `GEMINI_API_KEY` | script အတွက် လိုပါတယ် | မထည့်ရင် script ကိုယ်တိုင် ကူးထည့်တဲ့ ပုံစံပဲ ရပါမယ် |
 | `GEMINI_API_KEYS` | မလို | key အများကြီး၊ ကော်မာနဲ့ ခွဲ |
 | `GEMINI_MODEL` / `GEMINI_FALLBACK_MODELS` | မလို | model override |
+| `GROQ_API_KEY` | မလို | ဘာသာပြန်ပုံစံမှာ မူရင်းအသံကို Whisper နဲ့ အရင် analysis လုပ်ဖို့ (မရှိရင်/403 ဆိုရင် Gemini နားထောင်တဲ့ ပုံစံကို အလိုအလျောက် ပြောင်းပါတယ်) |
+| `GROQ_WHISPER_MODEL` | မလို | ပုံသေ `whisper-large-v3-turbo` |
 | `PORT` | မလို | Render က အလိုအလျောက် ပေးပါတယ် |
 | `DATA_DIR` | မလို | project သိမ်းတဲ့နေရာ |
 

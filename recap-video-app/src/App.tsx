@@ -1,20 +1,27 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-type Line = { time: number; text: string };
+type Line = {
+  time: number; text: string; end?: number; speaker?: string;
+  originalText?: string; emotion?: string; narration?: boolean; unclear?: boolean;
+};
+type Analysis = {
+  source: string; language: string; speakers?: string[];
+  utterances: { start: number; end: number; speaker: string; emotion: string; originalText: string; unclear?: boolean }[];
+} | null;
 type Settings = {
   aspect: string; flip: boolean; filter: string; blurBand: string;
   blurSize: number; originalVolume: number; musicVolume: number;
 };
 type Part = {
   n: number; start: number; duration: number; status: string;
-  hook: string; titles: string[]; captions: string[]; rightsNote: string; lines: Line[];
+  hook: string; titles: string[]; captions: string[]; rightsNote: string; lines: Line[]; analysis?: Analysis;
   voice: { name: string; speed: number; files: { duration: number }[] } | null;
   musicFile: string | null; output: { duration: number } | null; settings: Settings;
 };
 type Project = {
   id: string; name: string; source: { duration: number; width: number; height: number; hasAudio: boolean };
   segment: { start: number; duration: number }; rights: string; mode: string;
-  hook: string; titles: string[]; captions: string[]; rightsNote: string; lines: Line[];
+  hook: string; titles: string[]; captions: string[]; rightsNote: string; lines: Line[]; analysis?: Analysis;
   voice: { name: string; speed: number; files: { duration: number }[] } | null;
   musicFile: string | null; output: { duration: number } | null; settings: Settings;
   parts: Part[]; activePart: number; partLength: number;
@@ -144,12 +151,30 @@ export default function App() {
     applyProject(d.project);
   };
 
-  const generateScript = () => run("AI က ဇာတ်လမ်းကြည့်ပြီး script ရေးနေပါတယ်… (၁ မိနစ်ခန့် ကြာနိုင်ပါတယ်)", async () => {
+  const generateScript = () => run(
+    mode === "translate"
+      ? "မူရင်းအသံကို သေချာ နားထောင် analysis လုပ်နေပါတယ်…"
+      : "AI က ဇာတ်လမ်းကြည့်ပြီး script ရေးနေပါတယ်… (၁ မိနစ်ခန့် ကြာနိုင်ပါတယ်)",
+    async () => {
     if (!project) return;
     if (!consent) throw new Error("AI ဆီ မပို့ခင် ခွင့်ပြုချက်ကို အရင် အမှန်ခြစ်ပေးပါ။");
     await api(`/api/projects/${project.id}`, jsonInit("PATCH", {
       ...(partCount > 1 ? {} : { segment: { start, duration } }), mode, rights, part: project.activePart,
     }));
+    if (mode === "translate") {
+      // Pass 1: analyze original audio (exact timing/speaker/original words).
+      const a = await api<{ project: Project }>(
+        `/api/projects/${project.id}/script/analyze`, jsonInit("POST", { consent: true, part: project.activePart }));
+      applyProject(a.project);
+      const an = a.project.analysis;
+      setBusy(`အသံ analysis ပြီးပါပြီ${an ? ` — ${an.language || "မူရင်းဘာသာ"}၊ စကားပြော ${myNum(an.utterances.length)} ကြောင်း` : ""}။ သဘာဝကျတဲ့ မြန်မာစကားပြောပုံစံနဲ့ ဘာသာပြန်နေပါတယ်…`);
+      // Pass 2: natural Burmese translation, exact timing kept.
+      const d = await api<{ project: Project }>(
+        `/api/projects/${project.id}/script/translate`, jsonInit("POST", { consent: true, part: project.activePart }));
+      applyProject(d.project);
+      setNotice("ဘာသာပြန် script ရပါပြီ။ မူရင်းစာကြောင်းနဲ့ အချိန်အတိအကျ တွဲပြထားပါတယ် — မြန်မာစာကြောင်းတွေ ပြင်လို့ရပါတယ်။");
+      return;
+    }
     const d = await api<{ project: Project }>(
       `/api/projects/${project.id}/script/generate`, jsonInit("POST", { consent: true, part: project.activePart }));
     applyProject(d.project);
@@ -321,7 +346,7 @@ export default function App() {
             <label className={label}>ပုံစံ</label>
             <select value={mode} onChange={(e) => setMode(e.target.value)}>
               <option value="recap">Recap ဇာတ်ကြောင်းပြော</option>
-              <option value="translate">မူရင်း dialogue ကို သစ္စာရှိရှိ ဘာသာပြန်</option>
+              <option value="translate">ဘာသာပြန် — မူရင်းအသံ analysis အရင်လုပ်၊ အချိန်အတိအကျ၊ သဘာဝကျကျ</option>
             </select>
           </div>
           <div>
@@ -395,11 +420,30 @@ export default function App() {
             </div>
           )}
 
+          {project.analysis && (
+            <div className="rounded-2xl bg-black/30 p-3 text-sm">
+              <p className="font-bold text-goldlight">🎧 မူရင်းအသံ analysis</p>
+              <p>
+                ဘာသာစကား: {project.analysis.language || "—"} · စကားပြော {myNum(project.analysis.utterances.length)} ကြောင်း
+                {project.analysis.speakers?.length ? ` · ပြောသူ ${project.analysis.speakers.join(", ")}` : ""}
+                {" "}· {project.analysis.source === "groq" ? "Whisper" : "Gemini နားထောင်ပြီး"}
+              </p>
+              <p className="text-cream/70">စာကြောင်းတိုင်းကို မူရင်းအချိန်အတိအကျနဲ့ ဘာသာပြန်ထားပါတယ်။</p>
+            </div>
+          )}
+
           {project.lines.length > 0 && (
             <div className="space-y-2">
               <p className="font-bold text-goldlight">စာကြောင်း {project.lines.length} ကြောင်း (ပြင်လို့ရပါတယ်)</p>
               {project.lines.map((line, i) => (
-                <div key={i} className="flex gap-2">
+                <div key={i}>
+                {(line.originalText || line.speaker) && (
+                  <p className="mb-1 pl-24 text-xs text-cream/55">
+                    {line.narration ? "ဇာတ်ကြောင်းပြော (N)" : `ပြောသူ ${line.speaker || "?"}${line.emotion ? ` · ${line.emotion}` : ""}${line.unclear ? " · ⚠️ အသံမရှင်း" : ""}`}
+                    {line.originalText ? <> — <span dir="auto">{line.originalText}</span></> : null}
+                  </p>
+                )}
+                <div className="flex gap-2">
                   <input type="text" value={stamp(line.time)} className="!w-20 shrink-0 text-center"
                     onChange={(e) => {
                       const m = e.target.value.match(/^(\d+):([0-5]\d)$/);
@@ -416,6 +460,7 @@ export default function App() {
                       setProject({ ...project, lines });
                     }}
                     onBlur={() => saveLines(project.lines).catch(() => {})} />
+                </div>
                 </div>
               ))}
               <button className={btn} onClick={() => setStep(2)}>အသံအဆင့်ကို သွားမယ် →</button>

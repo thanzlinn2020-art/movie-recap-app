@@ -99,7 +99,9 @@ export function buildSrt(lines, duration = Infinity) {
   return sorted
     .map((line, i) => {
       const next = sorted[i + 1]?.time ?? (Number.isFinite(duration) ? duration : line.time + 4);
-      const end = Math.min(Math.max(next, line.time + 0.8), duration);
+      // Translated lines carry the utterance's exact end; respect it.
+      const ownEnd = Number(line.end) > line.time ? Number(line.end) : next;
+      const end = Math.min(Math.max(Math.min(ownEnd, next), line.time + 0.8), duration);
       return `${i + 1}\n${srtTime(line.time)} --> ${srtTime(end)}\n${line.text}\n`;
     })
     .join("\n");

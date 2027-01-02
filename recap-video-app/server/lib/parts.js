@@ -40,7 +40,7 @@ export function emptyPart(range, settings = DEFAULT_SETTINGS) {
   return {
     n: range.n, start: range.start, duration: range.duration,
     dir: `parts/${range.n}`,
-    hook: "", titles: [], captions: [], rightsNote: "", lines: [],
+    hook: "", titles: [], captions: [], rightsNote: "", lines: [], analysis: null,
     voice: null, musicFile: null, output: null,
     settings: { ...DEFAULT_SETTINGS, ...settings },
   };
@@ -72,7 +72,7 @@ export function ensureParts(project) {
       dir: "", // legacy files live at project root (voice/, output.mp4)
       hook: project.hook || "", titles: project.titles || [],
       captions: project.captions || [], rightsNote: project.rightsNote || "",
-      lines: project.lines || [], voice: project.voice || null,
+      lines: project.lines || [], analysis: project.analysis || null, voice: project.voice || null,
       musicFile: project.musicFile || null, output: project.output || null,
       settings: { ...DEFAULT_SETTINGS, ...(project.settings || {}) },
     }];
@@ -98,7 +98,7 @@ export function syncTop(project) {
     project.segment = { start: part.start, duration: part.duration };
     project.hook = part.hook; project.titles = part.titles;
     project.captions = part.captions; project.rightsNote = part.rightsNote;
-    project.lines = part.lines; project.voice = part.voice;
+    project.lines = part.lines; project.analysis = part.analysis || null; project.voice = part.voice;
     project.musicFile = part.musicFile; project.output = part.output;
     project.settings = part.settings;
   }

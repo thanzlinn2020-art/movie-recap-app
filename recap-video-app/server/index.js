@@ -13,6 +13,7 @@ import {
   buildRenderFilter, buildRenderArgs, run,
 } from "./lib/ffmpeg.js";
 import { generateScript, getGeminiKeys } from "./lib/gemini.js";
+import { analyzeAudio, translateUtterances, getGroqKeys } from "./lib/translate.js";
 import { synthesizeEdgeTts, EDGE_VOICES } from "./lib/edge-tts.js";
 import {
   splitParts, emptyPart, ensureParts, getPart, syncTop, publicParts,
@@ -77,7 +78,7 @@ function enqueueRender(id, fn) {
 app.get("/api/health", async (req, res) => {
   let ffmpeg = false;
   try { await run("ffmpeg", ["-version"]); ffmpeg = true; } catch { /* reported below */ }
-  res.json({ ok: true, ffmpeg, geminiKeys: getGeminiKeys().length });
+  res.json({ ok: true, ffmpeg, geminiKeys: getGeminiKeys().length, groqKeys: getGroqKeys().length });
 });
 
 app.get("/api/projects", async (req, res) => {
@@ -167,7 +168,15 @@ app.patch("/api/projects/:id", async (req, res) => {
   if (Array.isArray(b.lines)) {
     part.lines = b.lines
       .filter((l) => l && typeof l.text === "string" && l.text.trim())
-      .map((l) => ({ time: Math.max(0, Number(l.time) || 0), text: l.text.trim() }))
+      .map((l) => ({
+        time: Math.max(0, Number(l.time) || 0), text: l.text.trim(),
+        ...(Number(l.end) > Number(l.time) ? { end: Number(l.end) } : {}),
+        ...(l.speaker ? { speaker: String(l.speaker).slice(0, 12) } : {}),
+        ...(l.originalText ? { originalText: String(l.originalText).slice(0, 500) } : {}),
+        ...(l.emotion ? { emotion: String(l.emotion).slice(0, 40) } : {}),
+        ...(l.narration ? { narration: true } : {}),
+        ...(l.unclear ? { unclear: true } : {}),
+      }))
       .sort((a, c) => a.time - c.time)
       .slice(0, 120);
   }
@@ -220,49 +229,124 @@ app.post("/api/projects/:id/parts/:n/select", async (req, res) => {
 });
 
 // ---------- script ----------
-app.post("/api/projects/:id/script/generate", async (req, res) => {
-  const p = await loadProject(req.params.id);
-  if (!p) return err(res, 404, "Project မတွေ့ပါဘူး။");
-  if (req.body?.consent !== true) return err(res, 400, "AI ဆီ မပို့ခင် ခွင့်ပြုချက်ကို အရင် အမှန်ခြစ်ပေးပါ။");
-  if (!getGeminiKeys().length) {
-    return err(res, 500, "ဆာဗာမှာ GEMINI_API_KEY မထည့်ရသေးပါဘူး။ Render Environment မှာ ထည့်ပြီး ပြန် Deploy လုပ်ပါ။ ဒါမှမဟုတ် script ကို ကိုယ်တိုင် ကူးထည့်လို့လည်း ရပါတယ်။");
-  }
-  ensureParts(p);
-  const part = reqPart(p, req);
+async function extractSegmentMedia(p, part) {
   const dir = projectDir(p.id);
   const source = path.join(dir, p.sourceFile);
   const { start, duration } = part;
+  const frameFiles = await extractFrames(source, start, duration, 16, path.join(dir, "frame-%d.jpg"));
+  const frames = [];
+  for (const f of frameFiles) {
+    frames.push({ time: f.time, base64: (await fsp.readFile(f.path)).toString("base64") });
+    fsp.unlink(f.path).catch(() => {});
+  }
+  let audioBuffer = null;
+  if (p.source.hasAudio) {
+    try {
+      const audioPath = path.join(dir, "segment-audio.mp3");
+      await extractAudio(source, start, duration, audioPath);
+      audioBuffer = await fsp.readFile(audioPath);
+      fsp.unlink(audioPath).catch(() => {});
+    } catch { audioBuffer = null; }
+  }
+  return { frames, audioBuffer, audioBase64: audioBuffer?.toString("base64") || null };
+}
+
+function scriptError(res, e) {
+  if (e.code === "MISSING_KEY") return err(res, 500, "ဆာဗာမှာ GEMINI_API_KEY မထည့်ရသေးပါဘူး။");
+  if (e.code === "NO_SPEECH") return err(res, 400, "ဒီအပိုင်းရဲ့ အသံထဲမှာ စကားပြောသံ မတွေ့ပါဘူး။ Recap ပုံစံနဲ့ စမ်းကြည့်ပါ။");
+  if (e.code === "BAD_OUTPUT") return err(res, 502, "AI က မြန်မာ script မထုတ်ပေးနိုင်ခဲ့ပါဘူး။ ခဏနေမှ ထပ်စမ်းကြည့်ပါ။");
+  console.error("Script generation failed", e.code || e.message);
+  return err(res, 502, "AI ဝန်ဆောင်မှုက အခုအချိန်မှာ မရနိုင်သေးပါဘူး။ quota ကုန်နေတာလည်း ဖြစ်နိုင်ပါတယ်။");
+}
+
+async function loadForScript(req, res) {
+  const p = await loadProject(req.params.id);
+  if (!p) { err(res, 404, "Project မတွေ့ပါဘူး။"); return null; }
+  if (req.body?.consent !== true) { err(res, 400, "AI ဆီ မပို့ခင် ခွင့်ပြုချက်ကို အရင် အမှန်ခြစ်ပေးပါ။"); return null; }
+  if (!getGeminiKeys().length) {
+    err(res, 500, "ဆာဗာမှာ GEMINI_API_KEY မထည့်ရသေးပါဘူး။ Render Environment မှာ ထည့်ပြီး ပြန် Deploy လုပ်ပါ။ ဒါမှမဟုတ် script ကို ကိုယ်တိုင် ကူးထည့်လို့လည်း ရပါတယ်။");
+    return null;
+  }
+  ensureParts(p);
+  return p;
+}
+
+// Translate PASS 1: analyze the original audio first (exact timing/speaker).
+app.post("/api/projects/:id/script/analyze", async (req, res) => {
+  const p = await loadForScript(req, res);
+  if (!p) return;
+  const part = reqPart(p, req);
   try {
-    const frameFiles = await extractFrames(source, start, duration, 16, path.join(dir, "frame-%d.jpg"));
-    const frames = [];
-    for (const f of frameFiles) {
-      frames.push({ time: f.time, base64: (await fsp.readFile(f.path)).toString("base64") });
-      fsp.unlink(f.path).catch(() => {});
+    const { frames, audioBuffer, audioBase64 } = await extractSegmentMedia(p, part);
+    if (!audioBuffer) return err(res, 400, "ဒီ video မှာ အသံ မပါပါဘူး။ ဘာသာပြန်ဖို့ မူရင်းအသံ လိုပါတယ်။");
+    const analysis = await analyzeAudio({
+      frames, audioBase64, audioBuffer, duration: part.duration,
+    });
+    if (!analysis.utterances.length) {
+      const e = new Error("no-speech"); e.code = "NO_SPEECH"; throw e;
     }
-    let audioBase64 = null;
-    if (p.source.hasAudio) {
-      try {
-        const audioPath = path.join(dir, "segment-audio.mp3");
-        await extractAudio(source, start, duration, audioPath);
-        audioBase64 = (await fsp.readFile(audioPath)).toString("base64");
-        fsp.unlink(audioPath).catch(() => {});
-      } catch { audioBase64 = null; }
-    }
-    if (!frames.length && !audioBase64) return err(res, 400, "Video ကနေ ပုံ/အသံ ထုတ်လို့ မရပါဘူး။");
-    const result = await generateScript({
-      frames, audioBase64, mode: p.mode, duration, rights: p.rights,
+    part.analysis = { ...analysis, at: new Date().toISOString() };
+    p.activePart = part.n; syncTop(p);
+    await saveProject(p);
+    res.json({ project: publicProject(p) });
+  } catch (e) { scriptError(res, e); }
+});
+
+// Translate PASS 2: natural Burmese per utterance, exact timing kept.
+app.post("/api/projects/:id/script/translate", async (req, res) => {
+  const p = await loadForScript(req, res);
+  if (!p) return;
+  const part = reqPart(p, req);
+  if (!part.analysis?.utterances?.length) {
+    return err(res, 400, "အသံ analysis အရင် လုပ်ရပါမယ်။ Script ထုတ်တဲ့ ခလုတ်ကို ထပ်နှိပ်ပါ။");
+  }
+  try {
+    const { frames } = await extractSegmentMedia(p, part);
+    const result = await translateUtterances({
+      frames, analysis: part.analysis, duration: part.duration, rights: p.rights,
       partNumber: part.n, partCount: p.parts.length,
     });
+    Object.assign(part, result);
+    part.voice = null;
+    p.activePart = part.n; syncTop(p);
+    await saveProject(p);
+    res.json({ project: publicProject(p) });
+  } catch (e) { scriptError(res, e); }
+});
+
+app.post("/api/projects/:id/script/generate", async (req, res) => {
+  const p = await loadForScript(req, res);
+  if (!p) return;
+  const part = reqPart(p, req);
+  try {
+    const { frames, audioBuffer, audioBase64 } = await extractSegmentMedia(p, part);
+    if (!frames.length && !audioBase64) return err(res, 400, "Video ကနေ ပုံ/အသံ ထုတ်လို့ မရပါဘူး။");
+    let result;
+    if (p.mode === "translate") {
+      if (!audioBuffer) return err(res, 400, "ဒီ video မှာ အသံ မပါပါဘူး။ ဘာသာပြန်ဖို့ မူရင်းအသံ လိုပါတယ်။");
+      const analysis = await analyzeAudio({
+        frames, audioBase64, audioBuffer, duration: part.duration,
+      });
+      if (!analysis.utterances.length) {
+        const e = new Error("no-speech"); e.code = "NO_SPEECH"; throw e;
+      }
+      part.analysis = { ...analysis, at: new Date().toISOString() };
+      result = await translateUtterances({
+        frames, analysis, duration: part.duration, rights: p.rights,
+        partNumber: part.n, partCount: p.parts.length,
+      });
+    } else {
+      result = await generateScript({
+        frames, audioBase64, mode: p.mode, duration: part.duration, rights: p.rights,
+        partNumber: part.n, partCount: p.parts.length,
+      });
+    }
     Object.assign(part, result);
     part.voice = null; // script changed; old voice no longer matches
     p.activePart = part.n; syncTop(p);
     await saveProject(p);
     res.json({ project: publicProject(p) });
-  } catch (e) {
-    if (e.code === "MISSING_KEY") return err(res, 500, "ဆာဗာမှာ GEMINI_API_KEY မထည့်ရသေးပါဘူး။");
-    if (e.code === "BAD_OUTPUT") return err(res, 502, "AI က မြန်မာ script မထုတ်ပေးနိုင်ခဲ့ပါဘူး။ ခဏနေမှ ထပ်စမ်းကြည့်ပါ။");
-    return err(res, 502, "AI ဝန်ဆောင်မှုက အခုအချိန်မှာ မရနိုင်သေးပါဘူး။ quota ကုန်နေတာလည်း ဖြစ်နိုင်ပါတယ်။");
-  }
+  } catch (e) { scriptError(res, e); }
 });
 
 app.post("/api/projects/:id/script/manual", async (req, res) => {
@@ -273,6 +357,7 @@ app.post("/api/projects/:id/script/manual", async (req, res) => {
   const lines = parseScript(req.body?.text, { maxTime: part.duration });
   if (!lines.length) return err(res, 400, "Script စာသား ထည့်ပေးပါ။ ဥပမာ [0:00] စာကြောင်း");
   part.lines = lines;
+  part.analysis = null;
   part.hook = lines[0].text;
   part.voice = null;
   p.activePart = part.n; syncTop(p);
