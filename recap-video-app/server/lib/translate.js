@@ -42,6 +42,14 @@ export function normalizeUtterances(list, duration) {
       emotion: String(u?.emotion || "").trim().slice(0, 40),
       originalText: String(u?.originalText ?? u?.text ?? "").trim(),
       unclear: Boolean(u?.unclear),
+      words: Array.isArray(u?.words)
+        ? u.words.filter((w) => w && String(w.word ?? w.text ?? "").trim())
+          .map((w) => ({
+            word: String(w.word ?? w.text).trim(),
+            start: round2(Math.max(0, Number(w.start) || 0)),
+            end: round2(Math.max(0, Number(w.end) || 0)),
+          }))
+        : [],
     }))
     .filter((u) => u.originalText && u.end > u.start)
     .sort((a, b) => a.start - b.start);
@@ -57,7 +65,10 @@ export function normalizeUtterances(list, duration) {
     let t = u.start;
     chunks.forEach((text, i) => {
       const end = i === chunks.length - 1 ? u.end : round2(t + (span * text.length) / totalChars);
-      split.push({ ...u, start: round2(t), end, originalText: text });
+      split.push({
+        ...u, start: round2(t), end, originalText: text,
+        words: (u.words || []).filter((w) => w.start >= t - 0.01 && w.start < end + 0.01),
+      });
       t = end;
     });
   }
@@ -67,19 +78,21 @@ export function normalizeUtterances(list, duration) {
   const merged = [];
   for (const u of items) {
     const prev = merged[merged.length - 1];
-    if (u.end - u.start < 0.8 && prev && u.start - prev.end < 1.5
+    if (u.end - u.start < 0.8 && prev && u.start - prev.end <= 0.6
       && (!u.speaker || !prev.speaker || u.speaker === prev.speaker)) {
       prev.end = u.end;
       prev.originalText = `${prev.originalText} ${u.originalText}`.trim();
       prev.unclear = prev.unclear || u.unclear;
+      prev.words = [...(prev.words || []), ...(u.words || [])];
     } else {
       merged.push({ ...u });
     }
   }
   if (merged.length > 1 && merged[0].end - merged[0].start < 0.8
-    && merged[1].start - merged[0].end < 1.5) {
+    && merged[1].start - merged[0].end <= 0.6) {
     merged[1].start = merged[0].start;
     merged[1].originalText = `${merged[0].originalText} ${merged[1].originalText}`.trim();
+    merged[1].words = [...(merged[0].words || []), ...(merged[1].words || [])];
     merged.shift();
   }
   // No overlaps: a line may not run into the next speaker's start.
@@ -108,7 +121,11 @@ function splitText(text, want) {
 /** Parse a Groq verbose_json transcription into utterances. */
 export function parseGroqTranscript(json, duration) {
   const segments = Array.isArray(json?.segments) ? json.segments : [];
+  const words = Array.isArray(json?.words) ? json.words : [];
   const utterances = segments.map((s) => ({
+    words: words
+      .filter((w) => Number(w.start) >= Number(s.start) - 0.05 && Number(w.start) < Number(s.end) + 0.05)
+      .map((w) => ({ word: String(w.word || "").trim(), start: Number(w.start) || 0, end: Number(w.end) || 0 })),
     start: Number(s.start) || 0,
     end: Number(s.end) || 0,
     speaker: "", // Whisper has no diarization; Pass 2 infers from frames/context
@@ -199,7 +216,21 @@ export async function analyzeAudio({ frames, audioBase64, audioBuffer, duration,
       const json = await groq({ audioBuffer });
       const parsed = parseGroqTranscript(json, duration);
       if (parsed.utterances.length) {
-        return { source: "groq", language: parsed.language, utterances: parsed.utterances, speakers: [] };
+        // Whisper has no diarization: light Gemini label pass over the
+        // utterance table + frames. Honest label: "gemini-label", not a
+        // dedicated diarization model. Failure keeps speakers unknown.
+        let utterances = parsed.utterances;
+        let diarization = "unknown";
+        try {
+          utterances = await labelSpeakers({ frames, utterances, deps });
+          if (utterances.some((u) => u.speaker)) diarization = "gemini-label";
+        } catch (e) {
+          console.error("Speaker label pass failed:", e.code || e.message);
+        }
+        return {
+          source: "groq", language: parsed.language, utterances, diarization,
+          speakers: [...new Set(utterances.map((u) => u.speaker).filter(Boolean))],
+        };
       }
       console.error("Groq returned no utterances; falling back to Gemini analysis");
     } catch (e) {
@@ -220,7 +251,7 @@ export async function analyzeAudio({ frames, audioBase64, audioBuffer, duration,
     if (json && Array.isArray(json.utterances)) {
       const utterances = normalizeUtterances(json.utterances, duration);
       return {
-        source: "gemini",
+        source: "gemini", diarization: "gemini-voice",
         language: String(json.language || ""),
         utterances,
         speakers: [...new Set(utterances.map((u) => u.speaker).filter(Boolean))],
@@ -246,6 +277,7 @@ export function buildTranslationPrompt({ utterances, duration, rights = "unknown
     "EXACT MEANING RULE (critical): translate completely and faithfully — nothing omitted, nothing added, nothing summarized. Names, numbers, places, and who-did-what must stay exact. If an utterance is marked UNCLEAR-AUDIO, translate only the words given; do not invent the rest.",
     "NATURAL SPOKEN BURMESE RULE (critical): write how a real Burmese person would actually SAY it in that emotion and relationship — spoken style, not formal/written style. No word-for-word translation. Use natural particles (ပါ၊ နော်၊ ဟာ၊ လေ၊ တယ်/မယ် endings as fits), correct pronouns/register for the relationship and emotion (angry lines sound angry, sad lines sound sad, lovers/family/elders each with fitting tone), and idioms/slang become natural Burmese equivalents with the same meaning. Short replies stay short and natural (e.g. 'Yes.' → 'ဟုတ်တယ်' / 'အင်း' as fits). Clean correct Burmese spelling (Myanmar Unicode), no phonetic spelling (this is also the subtitle text).",
     "EXACT TIMING RULE (critical): each translated line keeps its utterance number and starts at that utterance's exact start time. Burmese TTS speaks about 8 characters per second: maxChars is a TARGET length for the slot. MEANING WINS OVER LENGTH: never truncate, drop, or distort meaning to fit maxChars — a complete natural translation slightly over budget (up to about 1.6x) is correct, a short wrong one is a failure. Use compact natural phrasing and the silence after the utterance first. Before answering, re-read each original next to your translation and fix any line where meaning was lost, changed, or made unnatural (e.g. a long sentence must not become a 3-word summary; terms of endearment, threats, jokes, and questions must keep their force).",
+    "HARD SLOT BUDGET: each utterance is a LOCKED time slot [start-end]; maxChars is the hard speaking-rate budget for that slot (about 8 Burmese characters/second, about 4.2 syllables/second). Aim inside the budget with compact natural phrasing. If exact meaning truly cannot fit, keep the meaning complete and let the app flag the overflow for the user — never silently truncate or distort meaning to fit.",
     "SPEAKER RULE: keep the same speaker label per utterance. If speaker is '?', infer consistent labels A/B/C from the frames and context. The speaker label is metadata only — never put it inside the Burmese text.",
     "SILENT GAPS: where there is a gap longer than 4 seconds with no dialogue, you may add ONE short narration line marked narration=true describing only visible action/emotion in the frames, timed inside the gap, at most 32 characters. Never talk over dialogue. Do not invent story facts.",
     partCount > 1
@@ -299,6 +331,10 @@ export function mergeTranslation(json, utterances, duration) {
       emotion: u.emotion || "",
       originalText: u.originalText,
       unclear: Boolean(u.unclear),
+      words: Array.isArray(u.words) ? u.words : [],
+      ...(typeof u.energyDb === "number" ? { energyDb: u.energyDb } : {}),
+      emotionTag: u.emotionTag || u.emotion || "",
+      locked: true,
       text: t.text,
     });
   });
@@ -342,4 +378,61 @@ export async function translateUtterances({ frames, analysis, duration, rights, 
       "translated", translated.length, "of", utterances.length);
   }
   const e = new Error("bad-output"); e.code = "BAD_OUTPUT"; throw e;
+}
+
+/**
+ * Light diarization: Gemini labels each Whisper utterance with a speaker
+ * (A/B/C) + emotion from frames/context. Timing/text are never changed.
+ */
+export async function labelSpeakers({ frames, utterances, deps = {} }) {
+  const call = deps.callGemini || callGemini;
+  const rows = utterances.map((u, i) =>
+    `#${i} [${u.start.toFixed(1)}s-${u.end.toFixed(1)}s] ${JSON.stringify(u.originalText)}`).join("\n");
+  const prompt = [
+    "Below are transcribed utterances from one video segment, in order, with exact times. The frames show who is on screen.",
+    "Assign each utterance a consistent speaker label A, B, C... (same voice/person = same label; use dialogue turn-taking and frames) and a short emotion label (calm, angry, sad, happy, scared, shouting, whispering, laughing, crying, normal).",
+    "Do NOT change, translate, or repeat the text. Output ONLY strict JSON:",
+    '{"labels":[{"index":0,"speaker":"A","emotion":"calm"}]}',
+    "UTTERANCES:",
+    rows,
+  ].join("\n");
+  const text = await call(
+    [{ type: "text", text: prompt }, ...framesContent(frames)],
+    { deadlineMs: 90000 },
+  );
+  const json = parseModelJson(text);
+  if (!json || !Array.isArray(json.labels)) return utterances;
+  const byIndex = new Map(json.labels.map((l) => [Number(l.index), l]));
+  return utterances.map((u, i) => {
+    const l = byIndex.get(i);
+    if (!l) return u;
+    return {
+      ...u,
+      speaker: String(l.speaker || u.speaker || "").trim().slice(0, 12),
+      emotion: String(l.emotion || u.emotion || "").trim().slice(0, 40),
+    };
+  });
+}
+
+/**
+ * One-click shorten: rewrite ONE Burmese line to fit its locked slot
+ * budget while keeping exact meaning. Returns the shortened text.
+ */
+export async function shortenLine({ text, originalText = "", maxChars, slotSeconds, deps = {} }) {
+  const call = deps.callGemini || callGemini;
+  const prompt = [
+    "You are a Burmese dubbing writer. Rewrite the Burmese line below SHORTER so it fits its locked time slot when spoken.",
+    `Slot: ${Number(slotSeconds).toFixed(1)} seconds. Hard budget: at most ${maxChars} Burmese characters (count every character).`,
+    "Keep the exact meaning, emotion, names and numbers. Natural spoken Burmese, not formal/written style. Clean correct spelling, no phonetic spelling.",
+    originalText ? `Original dialogue (meaning source): ${JSON.stringify(originalText)}` : "",
+    `Current Burmese line: ${JSON.stringify(text)}`,
+    'Output ONLY strict JSON: {"text":"shortened Burmese line"}',
+  ].filter(Boolean).join("\n");
+  const out = await call([{ type: "text", text: prompt }], { deadlineMs: 90000 });
+  const json = parseModelJson(out);
+  const shortened = String(json?.text || "").trim();
+  if (!shortened || !isMostlyMyanmar(shortened)) {
+    const e = new Error("bad-output"); e.code = "BAD_OUTPUT"; throw e;
+  }
+  return shortened;
 }

@@ -10,10 +10,14 @@ import { fileURLToPath } from "node:url";
 import { parseScript, buildSrt, toPhonetic } from "./lib/text.js";
 import {
   probe, probeDuration, extractFrames, extractAudio,
-  buildRenderFilter, buildRenderArgs, run,
+  buildRenderFilter, buildRenderArgs, outputSize, run,
 } from "./lib/ffmpeg.js";
+import {
+  detectVad, extractWaveform, rangeEnergy, snapUtterances,
+  emotionFromEnergy, buildSegments, exportBlockers, buildAudit, buildAss,
+} from "./lib/studio.js";
 import { generateScript, getGeminiKeys } from "./lib/gemini.js";
-import { analyzeAudio, translateUtterances, getGroqKeys } from "./lib/translate.js";
+import { analyzeAudio, translateUtterances, shortenLine, getGroqKeys } from "./lib/translate.js";
 import { synthesizeEdgeTts, EDGE_VOICES } from "./lib/edge-tts.js";
 import {
   splitParts, emptyPart, ensureParts, getPart, syncTop, publicParts,
@@ -176,6 +180,10 @@ app.patch("/api/projects/:id", async (req, res) => {
         ...(l.emotion ? { emotion: String(l.emotion).slice(0, 40) } : {}),
         ...(l.narration ? { narration: true } : {}),
         ...(l.unclear ? { unclear: true } : {}),
+        ...(l.locked === false ? { locked: false } : {}),
+        ...(Array.isArray(l.words) ? { words: l.words.slice(0, 200) } : {}),
+        ...(typeof l.energyDb === "number" ? { energyDb: l.energyDb } : {}),
+        ...(l.emotionTag ? { emotionTag: String(l.emotionTag).slice(0, 40) } : {}),
       }))
       .sort((a, c) => a.time - c.time)
       .slice(0, 120);
@@ -226,6 +234,125 @@ app.post("/api/projects/:id/parts/:n/select", async (req, res) => {
   syncTop(p);
   await saveProject(p);
   res.json({ project: publicProject(p), render: renderJobs.get(`${p.id}:${p.activePart}`) || null });
+});
+
+// ---------- time-locked studio analysis ----------
+// VAD (silencedetect) + waveform peaks + per-segment energy/emotion.
+// Diarization labels come from analyzeAudio (Gemini); ambience is a
+// ducked bed at render time, not true stem separation (stated in UI).
+async function runStudioAnalysis(p, part, { snapTargets = null } = {}) {
+  const source = path.join(projectDir(p.id), p.sourceFile);
+  const stages = {
+    extract: p.source.hasAudio ? "done" : "skipped-no-audio",
+    vad: "pending", asrWords: "pending", diarization: "pending",
+    energy: "pending", ambienceBed: "ducked-bed",
+  };
+  const studio = {
+    stages, vad: null, waveform: null,
+    diarization: part.analysis?.diarization || "unknown",
+    ambience: "ducked-bed",
+    analyzedAt: new Date().toISOString(),
+  };
+  if (!p.source.hasAudio) { part.studio = studio; return studio; }
+  try {
+    studio.vad = await detectVad(source, part.start, part.duration);
+    stages.vad = "done";
+  } catch (e) { console.error("VAD failed", e.message); stages.vad = "failed"; }
+  try {
+    studio.waveform = await extractWaveform(source, part.start, part.duration, 600);
+  } catch (e) { console.error("Waveform failed", e.message); }
+  // Snap boundaries to VAD speech onsets/offsets within ±300ms.
+  if (studio.vad?.speech?.length && snapTargets?.length) {
+    const snapped = snapUtterances(
+      snapTargets.map((t) => ({ start: t.time ?? t.start, end: t.end ?? (t.time ?? t.start) + 1 })),
+      studio.vad.speech,
+    );
+    snapTargets.forEach((t, i) => {
+      if (t.time !== undefined) t.time = snapped[i].start; else t.start = snapped[i].start;
+      t.end = snapped[i].end;
+    });
+  }
+  // Energy/emotion per utterance or line (bounded concurrency).
+  const ranges = (part.analysis?.utterances?.length ? part.analysis.utterances : part.lines || [])
+    .slice(0, 60);
+  if (ranges.length) {
+    let idx = 0;
+    const worker = async () => {
+      while (idx < ranges.length) {
+        const r = ranges[idx++];
+        const start = r.start ?? r.time ?? 0;
+        const end = r.end ?? start + 2;
+        try {
+          const { meanDb, peakDb } = await rangeEnergy(source, part.start, start, end);
+          r.energyDb = meanDb;
+          r.peakDb = peakDb;
+          r.emotionTag = emotionFromEnergy(meanDb, r.emotion || r.emotionTag || "");
+          if (!r.emotion && r.emotionTag) r.emotion = r.emotionTag;
+        } catch { /* energy is best-effort */ }
+      }
+    };
+    await Promise.all([worker(), worker(), worker(), worker()]);
+    stages.energy = "done";
+  }
+  const utterances = part.analysis?.utterances || [];
+  stages.asrWords = utterances.some((u) => u.words?.length) ? "done"
+    : utterances.length ? "segment-only" : "pending";
+  stages.diarization = studio.diarization !== "unknown" ? "done"
+    : utterances.some((u) => u.speaker) ? "done" : "unknown";
+  part.studio = studio;
+  return studio;
+}
+
+// Studio analysis / re-align: VAD snap + waveform + energy. No AI keys
+// needed; works on existing analysis utterances and/or script lines.
+app.post("/api/projects/:id/studio/analyze", async (req, res) => {
+  const p = await loadProject(req.params.id);
+  if (!p) return err(res, 404, "Project မတွေ့ပါဘူး။");
+  ensureParts(p);
+  const part = reqPart(p, req);
+  const targets = part.lines?.some((l) => Number(l.end) > Number(l.time))
+    ? part.lines.filter((l) => Number(l.end) > Number(l.time))
+    : (part.analysis?.utterances || []);
+  await runStudioAnalysis(p, part, { snapTargets: targets });
+  // Lines inherit energy/emotion from matching utterances after re-align.
+  if (part.analysis?.utterances?.length && part.lines?.length) {
+    for (const line of part.lines) {
+      const u = part.analysis.utterances.find(
+        (x) => Math.abs(x.start - line.time) < 0.35 && x.originalText === line.originalText);
+      if (u) {
+        if (typeof u.energyDb === "number") line.energyDb = u.energyDb;
+        if (u.emotionTag) line.emotionTag = u.emotionTag;
+        if (u.words?.length && !line.words?.length) line.words = u.words;
+      }
+    }
+  }
+  p.activePart = part.n; syncTop(p);
+  await saveProject(p);
+  res.json({ project: publicProject(p) });
+});
+
+// One-click shorten a line to its locked slot budget (Gemini rewrite).
+app.post("/api/projects/:id/script/shorten", async (req, res) => {
+  const p = await loadForScript(req, res);
+  if (!p) return;
+  const part = reqPart(p, req);
+  const index = Number(req.body?.index);
+  const line = part.lines?.[index];
+  if (!line) return err(res, 400, "စာကြောင်း မတွေ့ပါဘူး။");
+  const segment = buildSegments(part)[index];
+  try {
+    const text = await shortenLine({
+      text: line.text,
+      originalText: line.originalText || "",
+      maxChars: Math.max(8, segment.budget.max_chars),
+      slotSeconds: segment.duration_ms / 1000,
+    });
+    line.text = text;
+    if (part.voice?.files?.[index]) part.voice.files[index] = { ...part.voice.files[index], stale: true };
+    p.activePart = part.n; syncTop(p);
+    await saveProject(p);
+    res.json({ project: publicProject(p) });
+  } catch (e) { scriptError(res, e); }
 });
 
 // ---------- script ----------
@@ -286,6 +413,7 @@ app.post("/api/projects/:id/script/analyze", async (req, res) => {
       const e = new Error("no-speech"); e.code = "NO_SPEECH"; throw e;
     }
     part.analysis = { ...analysis, at: new Date().toISOString() };
+    await runStudioAnalysis(p, part, { snapTargets: part.analysis.utterances });
     p.activePart = part.n; syncTop(p);
     await saveProject(p);
     res.json({ project: publicProject(p) });
@@ -307,6 +435,15 @@ app.post("/api/projects/:id/script/translate", async (req, res) => {
       partNumber: part.n, partCount: p.parts.length,
     });
     Object.assign(part, result);
+    for (const line of part.lines || []) {
+      const u = (part.analysis?.utterances || []).find(
+        (x) => x.originalText && x.originalText === line.originalText);
+      if (u) {
+        if (typeof u.energyDb === "number") line.energyDb = u.energyDb;
+        if (u.emotionTag) line.emotionTag = u.emotionTag;
+        if (u.words?.length) line.words = u.words;
+      }
+    }
     part.voice = null;
     p.activePart = part.n; syncTop(p);
     await saveProject(p);
@@ -331,6 +468,7 @@ app.post("/api/projects/:id/script/generate", async (req, res) => {
         const e = new Error("no-speech"); e.code = "NO_SPEECH"; throw e;
       }
       part.analysis = { ...analysis, at: new Date().toISOString() };
+      await runStudioAnalysis(p, part, { snapTargets: part.analysis.utterances });
       result = await translateUtterances({
         frames, analysis, duration: part.duration, rights: p.rights,
         partNumber: part.n, partCount: p.parts.length,
@@ -342,6 +480,20 @@ app.post("/api/projects/:id/script/generate", async (req, res) => {
       });
     }
     Object.assign(part, result);
+    if (p.mode !== "translate") {
+      await runStudioAnalysis(p, part).catch(() => {});
+    } else {
+      // Lines inherit energy/emotion/words from analyzed utterances.
+      for (const line of part.lines || []) {
+        const u = (part.analysis?.utterances || []).find(
+          (x) => x.originalText && x.originalText === line.originalText);
+        if (u) {
+          if (typeof u.energyDb === "number") line.energyDb = u.energyDb;
+          if (u.emotionTag) line.emotionTag = u.emotionTag;
+          if (u.words?.length) line.words = u.words;
+        }
+      }
+    }
     part.voice = null; // script changed; old voice no longer matches
     p.activePart = part.n; syncTop(p);
     await saveProject(p);
@@ -375,17 +527,21 @@ app.post("/api/projects/:id/voice", async (req, res) => {
   const voice = Object.hasOwn(EDGE_VOICES, req.body?.voice) ? req.body.voice : "Thiha";
   const speed = Math.min(1.5, Math.max(0.8, Number(req.body?.speed) || 1));
   const dir = path.join(partDir(p, part), "voice");
-  await fsp.rm(dir, { recursive: true, force: true });
+  const onlyIndex = Number.isInteger(Number(req.body?.index)) && req.body?.index !== undefined
+    && part.voice?.files?.length === part.lines.length
+    ? Number(req.body.index) : null;
+  if (onlyIndex === null) await fsp.rm(dir, { recursive: true, force: true });
   await fsp.mkdir(dir, { recursive: true });
-  const files = [];
+  const files = onlyIndex === null ? [] : [...part.voice.files];
   try {
     for (let i = 0; i < part.lines.length; i++) {
+      if (onlyIndex !== null && i !== onlyIndex) continue;
       const mp3 = await synthesizeEdgeTts({
         text: toPhonetic(part.lines[i].text), voice, speed,
       });
       const file = path.join(dir, `line-${i}.mp3`);
       await fsp.writeFile(file, mp3);
-      files.push({ file: `${part.dir ? part.dir + "/" : ""}voice/line-${i}.mp3`, duration: await probeDuration(file) });
+      files[i] = { file: `${part.dir ? part.dir + "/" : ""}voice/line-${i}.mp3`, duration: await probeDuration(file) };
     }
   } catch (e) {
     console.error("Edge TTS failed", e.message);
@@ -423,21 +579,47 @@ app.post("/api/projects/:id/render", async (req, res) => {
   await saveProject(p);
   const s = part.settings;
   const { start, duration } = part;
+  const segments = buildSegments(part);
+  const blockers = exportBlockers(segments);
+  if (s.syncLock !== false && blockers.length) {
+    return res.status(409).json({
+      error: "Sync-lock: အသံတချို့ သတ်မှတ်အချိန်ကို ကျော်နေလို့ export ပိတ်ထားပါတယ်။ "
+        + blockers.map((b) => b.message).join("၊ ")
+        + " — စာကြောင်း တိုပေးပါ (Shorten)၊ အသံ ပြန်ထုတ်ပါ၊ ဒါမှမဟုတ် အဲဒီ segment ကို unlock လုပ်ပါ။",
+      blockers,
+    });
+  }
   const dir = projectDir(p.id);
   const outDir = partDir(p, part);
   await fsp.mkdir(outDir, { recursive: true });
   const voiceFiles = (part.voice?.files || []).map((f) => path.join(dir, f.file));
-  const voiceTimes = voiceFiles.length ? part.lines.slice(0, voiceFiles.length).map((l) => l.time) : [];
+  // Time-locked clips: exact start_ms placement (drift 0), micro-pace,
+  // clamp to locked window (or spill window when unlocked).
+  const voiceClips = voiceFiles.length
+    ? segments.slice(0, voiceFiles.length).map((seg) => ({
+      startMs: seg.start_ms,
+      paceFactor: seg.tts?.pace_factor || 1,
+      trimMs: Math.max(100, (seg.tts?.placed_end_ms ?? seg.end_ms) - seg.start_ms),
+    }))
+    : [];
   const jobKey = `${p.id}:${part.n}`;
   enqueueRender(jobKey, async (onProgress) => {
     const out = path.join(outDir, "output.mp4");
+    let subtitleFile = null;
+    if (s.burnSubs && part.lines?.length) {
+      const { w, h } = outputSize(s.aspect, p.source.width, p.source.height);
+      subtitleFile = path.join(outDir, "burn-subs.ass");
+      await fsp.writeFile(subtitleFile, buildAss(part.lines, duration, { width: w, height: h }));
+    }
     const filterComplex = buildRenderFilter({
       start: 0, duration, aspect: s.aspect, flip: Boolean(s.flip),
       filter: s.filter, blurBand: s.blurBand, blurSize: Number(s.blurSize) || 18,
       srcW: p.source.width, srcH: p.source.height,
       hasAudio: p.source.hasAudio,
       originalVolume: Math.min(1, Math.max(0, Number(s.originalVolume ?? 0.15))),
-      voiceTimes,
+      voiceClips,
+      duckAmbience: s.duckAmbience !== false,
+      subtitleFile,
       hasMusic: Boolean(part.musicFile),
       musicVolume: Math.min(1, Math.max(0, Number(s.musicVolume ?? 0.12))),
     });
@@ -489,6 +671,17 @@ app.get("/api/projects/:id/files/:kind", async (req, res) => {
   const part = getPart(p, req.query?.part);
   const dir = projectDir(p.id);
   const { kind } = req.params;
+  if (kind === "ass") {
+    const { w, h } = outputSize(part.settings?.aspect, p.source.width, p.source.height);
+    res.setHeader("Content-Type", "text/plain; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename="recap-part-${part.n}.ass"`);
+    return res.send(buildAss(part.lines || [], part.duration, { width: w, height: h }));
+  }
+  if (kind === "audit") {
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename="timing-audit-part-${part.n}.json"`);
+    return res.send(JSON.stringify(buildAudit(part, { projectId: p.id, partNumber: part.n }), null, 2));
+  }
   if (kind === "srt") {
     res.setHeader("Content-Type", "text/plain; charset=utf-8");
     res.setHeader("Content-Disposition", `attachment; filename="recap-part-${part.n}.srt"`);

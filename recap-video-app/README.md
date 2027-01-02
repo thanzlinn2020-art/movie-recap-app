@@ -31,9 +31,10 @@ recap-video-app/
 │       ├── ffmpeg.js       # probe, frames/audio extract, render filter builders
 │       ├── gemini.js       # Gemini client + recap script prompt
 │       ├── translate.js    # two-pass translate: audio analysis -> natural Burmese
+│       ├── studio.js       # time-locked studio: VAD, budgets, TTS fit, audit, ASS, waveform
 │       ├── edge-tts.js     # free Thiha/Nilar Edge TTS (no key)
 │       └── text.js         # script parsing, phonetic TTS spelling, SRT
-├── tests/app.test.js       # node:test unit tests
+├── tests/                  # node:test unit tests (app + studio)
 ├── data/projects/<id>/     # uploaded video, script, voice, output (gitignored)
 └── .env.example
 ```
@@ -95,3 +96,42 @@ npm test
 - Rights မသေချာတဲ့ footage ကို copyright-safe လို့ အာမ မခံပါဘူး —
   "Rights verification required" လို့ ပြပေးပါတယ်။ ၃ စက္ကန့်သုံးတာ၊ crop/mirror/
   speed ပြောင်းတာတွေက copyright ကာကွယ်မှု မဟုတ်ပါ။
+
+## Time-Locked Dubbing Studio
+
+Script အဆင့်မှာ **Time-Locked Studio** panel ပါလာပါတယ် — အချိန် drift 0ms ရည်မှန်းချက်နဲ့
+segment တိုင်းကို မူရင်းအသံ အချိန်အတိအကျမှာ lock ချထားပါတယ်။
+
+- **Audio analysis:** မူရင်းအသံကို FFmpeg `silencedetect` VAD နဲ့ စကားပြော/တိတ်ဆိတ်မှု
+  ခွဲပြီး segment အစ/အဆုံးကို VAD boundary နဲ့ ±300ms အတွင်း snap လုပ်ပါတယ်။
+  Groq Whisper `verbose_json` က word-level timestamps ပါသိမ်းပါတယ်။
+  Segment တိုင်း energy (dB) တိုင်းပြီး emotion tag (whisper/calm/normal/loud/shout)
+  သတ်မှတ်ပါတယ် (Gemini emotion ရှိရင် အဲဒါကို ဦးစားပေးပါတယ်)။
+  Waveform peaks (600 buckets) ကို server မှာ တွက်ပြီး ပြပေးပါတယ်။
+- **Diarization (ရိုးသားစွာ):** သီးသန့် diarization model မဟုတ်ပါ — Gemini က
+  အသံနားထောင်ပြီး (gemini-voice) ဒါမှမဟုတ် Whisper utterance တွေကို label တပ်ပြီး
+  (gemini-label) speaker A/B/C ခွဲပေးတာဖြစ်ပါတယ်။ UI မှာ ဘယ်နည်းလမ်းလဲ ပြထားပါတယ်။
+- **Ambience bed (stem separation အစစ် မဟုတ်ပါ):** မူရင်းအသံကို dub အောက်မှာ
+  sidechain-compress နဲ့ duck လုပ်ထားတဲ့ ambience bed ဖြစ်ပါတယ်။
+  Vocal stem သီးသန့် ခွဲထုတ်တာ မဟုတ်ပါ။
+- **Locked segments:** `{start_ms, end_ms, duration_ms, speaker_id, emotion_tag,
+  source_text, burmese_text, words[], energy_db, locked, drift_ms, budget, tts}`။
+  Silence 600ms ထက် ကျော်ပြီး segment တွေ မပေါင်းပါ၊ အစီအစဉ် မပြောင်းပါ။
+  Budget: slot အတွင်း ~8 chars/sec၊ ~4.2 syllables/sec — ကျော်နိုင်ရင် UI မှာ
+  အနီရောင်နဲ့ သတိပေးပြီး ✂️ Shorten (Gemini rewrite) နဲ့ တိုလို့ရပါတယ်။
+  အဓိပ္ပာယ်ကို တိတ်တဆိတ် ချုံ့မပစ်ပါ။
+- **TTS sync lock:** အသံကို segment အတွင်းမှာပဲ ထားပါတယ် — တိုရင် silence pad၊
+  1.25x အတွင်း ရှည်ရင် atempo micro-pace၊ အဲဒါထက် ကျော်ရင် **export ပိတ်ပြီး**
+  segment နံပါတ် + ကျော်တဲ့ ms အတိအကျ ပြပေးပါတယ်။ Unlock လုပ်ရင် နောက် segment
+  မတိုင်ခင် silence ထဲ စီးနိုင်ပြီး overlap ဖြစ်ရင်တော့ ဆက်ပိတ်ထားပါတယ်။
+  Render မှာ clip တိုင်းကို `adelay` နဲ့ start_ms အတိအကျမှာ ထားလို့ drift_ms = 0 ဖြစ်ပြီး
+  timing audit JSON နဲ့ သက်သေပြနိုင်ပါတယ်။
+- **Studio UI:** synchronized player (locked marker တွေ၊ waveform၊ live မြန်မာ
+  subtitle overlay)၊ segment table (Start/End/Duration/Drift/Lock/ပြောသူ/budget/
+  🎙️ regenerate/✂️ shorten)၊ Re-align to original audio ခလုတ်။
+- **Export:** MP4 (dubbed၊ ducked ambience bed၊ စာတန်းထိုး burn-in က opt-in —
+  ပုံမှန်က စာတန်းမပါ)၊ `.srt`၊ `.ass`၊ timing audit `.json`။
+
+မှတ်ချက်: Whisper timestamp တိကျမှုက ပုံမှန်အားဖြင့် ±100–300ms ခန့် ရှိနိုင်ပြီး
+VAD snap က အဲဒါကို လျှော့ပေးပါတယ်။ Frame-accurate ဆိုတာ render placement
+(adelay start_ms) အတွက် ဖြစ်ပြီး ASR boundary ကိုယ်တိုင်ကတော့ အဲဒီ တိကျမှုအတွင်းမှာပဲ ရှိပါတယ်။

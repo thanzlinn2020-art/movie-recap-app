@@ -68,7 +68,7 @@ test("buildRenderFilter: narration delayed to timestamps, mixed, padded to durat
   assert.match(f, /trim=start=0:duration=20/);
   assert.match(f, /adelay=0\|0/);
   assert.match(f, /adelay=4500\|4500/);
-  assert.match(f, /amix=inputs=4:duration=longest:normalize=0/);
+  assert.match(f, /amix=inputs=3:duration=longest:normalize=0/); // orig + dub bus + music
   assert.match(f, /apad,atrim=0:20/);
   assert.match(f, /\[aout\]$/);
 });

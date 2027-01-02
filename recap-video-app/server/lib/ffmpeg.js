@@ -140,29 +140,69 @@ export function buildVideoFilter({ aspect = "9:16", flip = false, filter = "none
  * optional last input = music. Narration delayed to line timestamps,
  * mixed over original audio + music; output padded/trimmed to duration.
  */
+export function escapeFilterPath(file) {
+  return String(file).replace(/\\/g, "/").replace(/:/g, "\\:").replace(/'/g, "\\'");
+}
+
+/**
+ * voiceClips (time-locked): [{startMs, paceFactor, trimMs}] placed with
+ * adelay at EXACTLY startMs (drift 0), micro-paced with atempo, clamped
+ * with atrim so a clip can never spill past its locked window.
+ * voiceTimes (legacy seconds) still supported.
+ * duckAmbience: original audio is a ducked ambience bed, sidechain-
+ * compressed under the dub (not true stem separation).
+ * subtitleFile: optional ASS burn-in (opt-in; default subtitle-free).
+ */
 export function buildRenderFilter({
   start = 0, duration, aspect, flip, filter, blurBand, blurSize, srcW, srcH,
-  hasAudio = true, originalVolume = 0.15, voiceTimes = [], musicVolume = 0.12,
-  hasMusic = false,
+  hasAudio = true, originalVolume = 0.15, voiceTimes = [], voiceClips = null,
+  musicVolume = 0.12, hasMusic = false, duckAmbience = false, subtitleFile = null,
 }) {
-  const video = buildVideoFilter({ aspect, flip, filter, blurBand, blurSize, srcW, srcH })
+  let video = buildVideoFilter({ aspect, flip, filter, blurBand, blurSize, srcW, srcH })
     .replace("[0:v]", `[0:v]trim=start=${start}:duration=${duration},setpts=PTS-STARTPTS,`);
+  if (subtitleFile) {
+    video = video.replace(/\[vout\]$/, "[vpre]")
+      + `;[vpre]subtitles='${escapeFilterPath(subtitleFile)}'[vout]`;
+  }
+  const clips = voiceClips || voiceTimes.map((t) => ({ startMs: Math.round(t * 1000) }));
   const parts = [video];
   const mixLabels = [];
-  if (hasAudio && originalVolume > 0) {
+  const hasOrig = hasAudio && originalVolume > 0;
+  if (hasOrig) {
     parts.push(
       `[0:a]atrim=start=${start}:duration=${duration},asetpts=PTS-STARTPTS,` +
       `aresample=44100,volume=${originalVolume}[orig]`,
     );
-    mixLabels.push("[orig]");
   }
-  voiceTimes.forEach((t, i) => {
-    const ms = Math.max(0, Math.round(t * 1000));
-    parts.push(`[${i + 1}:a]aresample=44100,adelay=${ms}|${ms},volume=1.0[v${i}]`);
-    mixLabels.push(`[v${i}]`);
+  clips.forEach((clip, i) => {
+    const ms = Math.max(0, Math.round(clip.startMs || 0));
+    const pace = Number(clip.paceFactor) > 1.001
+      ? `atempo=${Math.min(1.25, Number(clip.paceFactor)).toFixed(3)},` : "";
+    const clamp = clip.trimMs > 0
+      ? `atrim=0:${(clip.trimMs / 1000).toFixed(3)},asetpts=PTS-STARTPTS,` : "";
+    parts.push(`[${i + 1}:a]aresample=44100,${pace}${clamp}adelay=${ms}|${ms},volume=1.0[v${i}]`);
   });
+  // Dub bus: mix voice clips first so the ambience bed can duck under it.
+  let dubLabel = null;
+  if (clips.length === 1) dubLabel = "[v0]";
+  else if (clips.length > 1) {
+    parts.push(
+      `${clips.map((_, i) => `[v${i}]`).join("")}amix=inputs=${clips.length}:duration=longest:normalize=0[dub]`,
+    );
+    dubLabel = "[dub]";
+  }
+  if (hasOrig && dubLabel && duckAmbience) {
+    parts.push(`${dubLabel}asplit=2[dubmix][dubside]`);
+    parts.push(
+      `[orig][dubside]sidechaincompress=threshold=0.02:ratio=8:attack=20:release=300:makeup=1[ducked]`,
+    );
+    mixLabels.push("[ducked]", "[dubmix]");
+  } else {
+    if (hasOrig) mixLabels.push("[orig]");
+    if (dubLabel) mixLabels.push(dubLabel);
+  }
   if (hasMusic && musicVolume > 0) {
-    const idx = voiceTimes.length + 1;
+    const idx = clips.length + 1;
     parts.push(
       `[${idx}:a]atrim=0:${duration},asetpts=PTS-STARTPTS,aresample=44100,volume=${musicVolume}[mus]`,
     );

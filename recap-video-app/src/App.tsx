@@ -3,7 +3,23 @@ import { useCallback, useEffect, useRef, useState } from "react";
 type Line = {
   time: number; text: string; end?: number; speaker?: string;
   originalText?: string; emotion?: string; narration?: boolean; unclear?: boolean;
+  locked?: boolean; words?: { word: string; start: number; end: number }[];
+  energyDb?: number; emotionTag?: string;
 };
+type Segment = {
+  id: number; start_ms: number; end_ms: number; duration_ms: number;
+  speaker_id: string; emotion_tag: string; source_text: string; burmese_text: string;
+  words: { word: string; start: number; end: number }[]; energy_db: number | null;
+  locked: boolean; drift_ms: number;
+  budget: { slot_ms: number; max_chars: number; max_syllables: number; chars: number;
+    syllables: number; estimated_ms: number; overflow_risk: boolean; tight: boolean };
+  tts: { duration_ms: number; fit: string; pace_factor: number; overflow_ms: number } | null;
+};
+type Studio = {
+  stages: Record<string, string>; diarization: string; ambience: string;
+  vad: { silences: { start: number; end: number }[]; speech: { start: number; end: number }[] } | null;
+  waveform: { buckets: number; duration: number; peaks: number[] } | null;
+} | null;
 type Analysis = {
   source: string; language: string; speakers?: string[];
   utterances: { start: number; end: number; speaker: string; emotion: string; originalText: string; unclear?: boolean }[];
@@ -11,12 +27,14 @@ type Analysis = {
 type Settings = {
   aspect: string; flip: boolean; filter: string; blurBand: string;
   blurSize: number; originalVolume: number; musicVolume: number;
+  syncLock?: boolean; duckAmbience?: boolean; burnSubs?: boolean;
 };
 type Part = {
   n: number; start: number; duration: number; status: string;
   hook: string; titles: string[]; captions: string[]; rightsNote: string; lines: Line[]; analysis?: Analysis;
   voice: { name: string; speed: number; files: { duration: number }[] } | null;
   musicFile: string | null; output: { duration: number } | null; settings: Settings;
+  segments?: Segment[]; studio?: Studio;
 };
 type Project = {
   id: string; name: string; source: { duration: number; width: number; height: number; hasAudio: boolean };
@@ -25,6 +43,7 @@ type Project = {
   voice: { name: string; speed: number; files: { duration: number }[] } | null;
   musicFile: string | null; output: { duration: number } | null; settings: Settings;
   parts: Part[]; activePart: number; partLength: number;
+  segments?: Segment[]; studio?: Studio;
 };
 type ProjectSummary = { id: string; name: string; updatedAt: string; hasOutput: boolean; partCount?: number; partsDone?: number };
 
@@ -38,6 +57,13 @@ const jsonInit = (method: string, body: unknown): RequestInit => ({
   method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
 });
 const stamp = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+const stampMs = (msVal: number) => {
+  const s = msVal / 1000;
+  return `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}.${String(Math.floor(msVal % 1000)).padStart(3, "0")}`;
+};
+const SPEAKER_COLORS = ["#f2c94c", "#56ccf2", "#bb6bd9", "#6fcf97", "#f2994a", "#eb5757"];
+const speakerColor = (id: string) =>
+  SPEAKER_COLORS[Math.abs([...(id || "N")].reduce((a, c) => a + c.charCodeAt(0), 0)) % SPEAKER_COLORS.length];
 
 const STEPS = ["၁။ Video", "၂။ Script", "၃။ အသံ", "၄။ ထုတ်မယ်"];
 const PART_LENGTHS = [60, 70, 90, 120];
@@ -45,6 +71,203 @@ const STATUS_LABEL: Record<string, string> = {
   none: "မလုပ်ရသေး", script: "Script ရပြီး", voice: "အသံရပြီး", done: "Video ပြီးပြီး",
 };
 const myNum = (n: number) => String(n).replace(/\d/g, (d) => "၀၁၂၃၄၅၆၇၈၉"[Number(d)]);
+
+
+function StudioPanel(props: {
+  project: Project; busy: string;
+  onAnalyze: () => void; onToggleLock: (i: number) => void;
+  onShorten: (i: number) => void; onRegenVoice: (i: number) => void;
+  onEditLine: (i: number, text: string) => void; onSaveLines: () => void;
+}) {
+  const { project } = props;
+  const part = project.parts?.find((x) => x.n === project.activePart) || project.parts?.[0];
+  const segments = part?.segments || project.segments || [];
+  const studio = part?.studio || project.studio || null;
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [relTime, setRelTime] = useState(0);
+  const [selected, setSelected] = useState<number | null>(null);
+  const duration = part?.duration || project.segment.duration;
+  const partStart = part?.start || 0;
+  const current = segments.find((sg) => relTime * 1000 >= sg.start_ms && relTime * 1000 < sg.end_ms) || null;
+  const blockers = segments.filter((sg) => sg.tts?.fit === "overflow");
+
+  const seek = (relSeconds: number) => {
+    const v = videoRef.current;
+    if (v) { v.currentTime = partStart + relSeconds; }
+    setRelTime(relSeconds);
+  };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    const W = canvas.width; const H = canvas.height;
+    ctx.clearRect(0, 0, W, H);
+    // Locked regions colored by speaker
+    for (const sg of segments) {
+      ctx.fillStyle = speakerColor(sg.speaker_id) + "33";
+      ctx.fillRect((sg.start_ms / 1000 / duration) * W, 0, Math.max(2, (sg.duration_ms / 1000 / duration) * W), H);
+    }
+    const peaks = studio?.waveform?.peaks || [];
+    ctx.fillStyle = "#f5eeda";
+    if (peaks.length) {
+      const bw = W / peaks.length;
+      peaks.forEach((peak, i) => {
+        const h = Math.max(1, peak * (H - 6));
+        ctx.fillRect(i * bw, (H - h) / 2, Math.max(1, bw - 0.5), h);
+      });
+    }
+    // Playhead
+    ctx.fillStyle = "#f2c94c";
+    ctx.fillRect((relTime / duration) * W - 1, 0, 2, H);
+  }, [studio, segments, relTime, duration]);
+
+  const stageLabel: Record<string, string> = {
+    extract: "အသံခွဲထုတ် (extract)", vad: "VAD (စကားပြော/တိတ်ဆိတ်မှု)",
+    asrWords: "ASR word timestamps", diarization: "Speaker diarization",
+    energy: "Energy / emotion", ambienceBed: "Ambience bed (ducked)",
+  };
+  const stageIcon = (v?: string) => v === "done" ? "✅" : v === "failed" ? "❌"
+    : v === "ducked-bed" ? "🎚️" : v === "segment-only" ? "🟡" : v === "unknown" ? "❔" : "⏳";
+
+  return (
+    <div className="rounded-2xl bg-black/30 p-3 space-y-3">
+      <div className="flex items-center justify-between gap-2">
+        <p className="font-bold text-goldlight">🎛️ Time-Locked Studio (drift 0ms ရည်မှန်း)</p>
+        <button disabled={Boolean(props.busy)} onClick={props.onAnalyze}
+          className="shrink-0 rounded-full border border-gold px-3 py-1.5 text-sm font-bold text-goldlight disabled:opacity-50">
+          ↻ Re-align to original audio
+        </button>
+      </div>
+
+      <div className="grid grid-cols-2 gap-1 text-xs sm:grid-cols-3">
+        {Object.entries(stageLabel).map(([key, label]) => (
+          <p key={key}>{stageIcon(studio?.stages?.[key])} {label}
+            {key === "diarization" && studio?.diarization ? ` (${studio.diarization})` : ""}</p>
+        ))}
+      </div>
+      <p className="text-xs text-cream/60">
+        မှတ်ချက်: stem separation အစစ် မဟုတ်ပါ — မူရင်းအသံကို dub အောက်မှာ duck လုပ်ထားတဲ့ ambience bed ဖြစ်ပါတယ်။
+        Diarization က Gemini speaker label ဖြစ်ပြီး သီးသန့် model မဟုတ်ပါ။
+      </p>
+
+      <div className="relative">
+        <video ref={videoRef} controls playsInline preload="metadata"
+          src={`/api/projects/${project.id}/files/source`}
+          className="w-full rounded-2xl bg-black"
+          onLoadedMetadata={() => seek(0)}
+          onTimeUpdate={(e) => {
+            const rel = e.currentTarget.currentTime - partStart;
+            if (rel >= duration) { e.currentTarget.pause(); setRelTime(duration); }
+            else setRelTime(Math.max(0, rel));
+          }} />
+        {current && (
+          <div className="pointer-events-none absolute inset-x-2 bottom-10 rounded-lg bg-black/70 px-2 py-1 text-center font-bold">
+            {current.burmese_text.replace(/^\(N\)\s*/, "")}
+          </div>
+        )}
+      </div>
+      <div className="relative h-3 rounded-full bg-cream/15"
+        onClick={(e) => {
+          const r = e.currentTarget.getBoundingClientRect();
+          seek(((e.clientX - r.left) / r.width) * duration);
+        }}>
+        {segments.map((sg) => (
+          <button key={sg.id} title={`#${sg.id + 1} ${stampMs(sg.start_ms)}`}
+            onClick={(e) => { e.stopPropagation(); setSelected(sg.id); seek(sg.start_ms / 1000); }}
+            className="absolute top-0 h-3 w-2 -translate-x-1/2 rounded"
+            style={{ left: `${(sg.start_ms / 1000 / duration) * 100}%`, background: speakerColor(sg.speaker_id) }} />
+        ))}
+        <div className="absolute top-0 h-3 w-0.5 bg-gold" style={{ left: `${(relTime / duration) * 100}%` }} />
+      </div>
+      <canvas ref={canvasRef} width={720} height={72} className="w-full rounded-xl bg-black/50"
+        onClick={(e) => {
+          const r = e.currentTarget.getBoundingClientRect();
+          seek(((e.clientX - r.left) / r.width) * duration);
+        }} />
+      <p className="text-xs text-cream/60">
+        {stampMs(relTime * 1000)} / {stampMs(duration * 1000)}
+        {current ? ` · Segment #${current.id + 1} · ပြောသူ ${current.speaker_id || "?"} · drift ${current.drift_ms}ms` : ""}
+      </p>
+
+      {blockers.length > 0 && (
+        <div className="rounded-xl border border-red-300/40 bg-red-900/40 p-2 text-sm">
+          ⛔ Sync-lock: export ပိတ်ထားပါတယ် —
+          {blockers.map((b) => (
+            <p key={b.id}>Segment #{b.id + 1} ({stampMs(b.start_ms)}–{stampMs(b.end_ms)}): အသံ {b.tts!.duration_ms}ms, {b.tts!.overflow_ms}ms ကျော်နေပါတယ်</p>
+          ))}
+          <p>စာကြောင်း တိုပါ (✂️ Shorten)၊ အသံ ပြန်ထုတ်ပါ၊ ဒါမှမဟုတ် unlock လုပ်ပါ။</p>
+        </div>
+      )}
+
+      {segments.length > 0 && (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[640px] text-left text-xs">
+            <thead>
+              <tr className="text-goldlight">
+                <th className="p-1">#</th><th className="p-1">Start</th><th className="p-1">End</th>
+                <th className="p-1">Dur</th><th className="p-1">Drift</th><th className="p-1">Lock</th>
+                <th className="p-1">ပြောသူ/ခံစားချက်</th><th className="p-1">မူရင်း → မြန်မာ (budget)</th><th className="p-1">လုပ်ဆောင်ချက်</th>
+              </tr>
+            </thead>
+            <tbody>
+              {segments.map((sg) => (
+                <tr key={sg.id}
+                  className={`border-t border-cream/10 align-top ${selected === sg.id || current?.id === sg.id ? "bg-gold/10" : ""}`}
+                  onClick={() => { setSelected(sg.id); seek(sg.start_ms / 1000); }}>
+                  <td className="p-1 font-bold" style={{ color: speakerColor(sg.speaker_id) }}>{sg.id + 1}</td>
+                  <td className="p-1 whitespace-nowrap">{stampMs(sg.start_ms)}</td>
+                  <td className="p-1 whitespace-nowrap">{stampMs(sg.end_ms)}</td>
+                  <td className="p-1">{sg.duration_ms}ms</td>
+                  <td className="p-1">
+                    <span className={`rounded-full px-2 py-0.5 font-bold ${sg.tts?.fit === "overflow" ? "bg-red-600 text-white" : "bg-green-700 text-white"}`}>
+                      {sg.tts?.fit === "overflow" ? `+${sg.tts.overflow_ms}ms` : `${sg.drift_ms}ms`}
+                    </span>
+                  </td>
+                  <td className="p-1">
+                    <button disabled={Boolean(props.busy)} title={sg.locked ? "Locked — unlock ရင် နောက် segment မတိုင်ခင် silence ထဲ စီးနိုင်ပါတယ်" : "Unlocked"}
+                      onClick={(e) => { e.stopPropagation(); props.onToggleLock(sg.id); }}
+                      className="text-base">{sg.locked ? "🔒" : "🔓"}</button>
+                  </td>
+                  <td className="p-1">{sg.speaker_id || "?"}{sg.emotion_tag ? ` · ${sg.emotion_tag}` : ""}
+                    {sg.energy_db !== null ? <span className="block text-cream/50">{sg.energy_db.toFixed(1)}dB</span> : null}
+                    {sg.words.length ? <span className="block text-cream/50">word {sg.words.length} လုံး</span> : null}
+                  </td>
+                  <td className="p-1 min-w-[220px]">
+                    {sg.source_text && <p className="text-cream/55" dir="auto">{sg.source_text}</p>}
+                    <textarea rows={2} value={project.lines[sg.id]?.text || sg.burmese_text}
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={(e) => props.onEditLine(sg.id, e.target.value)}
+                      onBlur={props.onSaveLines} className="mt-1 !text-sm" />
+                    <div className="mt-1 h-1.5 overflow-hidden rounded bg-cream/15">
+                      <div className={`h-full ${sg.budget.overflow_risk ? "bg-red-500" : sg.budget.tight ? "bg-yellow-400" : "bg-green-500"}`}
+                        style={{ width: `${Math.min(100, (sg.budget.estimated_ms / Math.max(1, sg.budget.slot_ms)) * 100)}%` }} />
+                    </div>
+                    <p className={sg.budget.overflow_risk ? "text-red-300" : "text-cream/55"}>
+                      {sg.budget.chars}/{sg.budget.max_chars} chars · {sg.budget.syllables}/{sg.budget.max_syllables} syll · ခန့်မှန်း {sg.budget.estimated_ms}ms / slot {sg.budget.slot_ms}ms
+                      {sg.budget.overflow_risk ? " ⚠️ ကျော်နိုင်ပါတယ်" : ""}
+                      {sg.tts ? ` · TTS ${sg.tts.duration_ms}ms (${sg.tts.fit}${sg.tts.pace_factor > 1 ? ` ×${sg.tts.pace_factor}` : ""})` : ""}
+                    </p>
+                  </td>
+                  <td className="p-1 whitespace-nowrap">
+                    <button disabled={Boolean(props.busy)} title="အသံ ပြန်ထုတ်"
+                      onClick={(e) => { e.stopPropagation(); props.onRegenVoice(sg.id); }}
+                      className="mr-1 rounded-lg border border-gold px-2 py-1 font-bold text-goldlight disabled:opacity-50">🎙️</button>
+                    <button disabled={Boolean(props.busy)} title="Slot ဝင်အောင် စာကြောင်း တို"
+                      onClick={(e) => { e.stopPropagation(); props.onShorten(sg.id); }}
+                      className="rounded-lg border border-gold px-2 py-1 font-bold text-goldlight disabled:opacity-50">✂️ Shorten</button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
 
 export default function App() {
   const [step, setStep] = useState(0);
@@ -195,6 +418,37 @@ export default function App() {
       `/api/projects/${project.id}/voice`, jsonInit("POST", { voice: voiceName, speed, part: project.activePart }));
     applyProject(d.project);
     setNotice("အသံရပါပြီ။ တစ်ကြောင်းချင်း နားထောင်ကြည့်လို့ ရပါတယ်။");
+  });
+
+  const studioAnalyze = () => run("VAD / waveform / energy analysis လုပ်ပြီး re-align လုပ်နေပါတယ်…", async () => {
+    if (!project) return;
+    const d = await api<{ project: Project }>(
+      `/api/projects/${project.id}/studio/analyze`, jsonInit("POST", { part: project.activePart }));
+    applyProject(d.project);
+    setNotice("Re-align ပြီးပါပြီ — segment အချိန်တွေကို မူရင်းအသံ VAD နဲ့ တိုက်ညှိထားပါတယ်။");
+  });
+
+  const toggleLock = (i: number) => run("Lock ပြောင်းနေပါတယ်…", async () => {
+    if (!project) return;
+    const lines = project.lines.map((l, j) => (j === i ? { ...l, locked: l.locked === false ? true : false } : l));
+    await saveLines(lines);
+  });
+
+  const shortenLineUi = (i: number) => run("စာကြောင်းကို slot ဝင်အောင် တိုနေပါတယ်…", async () => {
+    if (!project) return;
+    if (!consent) throw new Error("AI ဆီ မပို့ခင် ခွင့်ပြုချက်ကို အရင် အမှန်ခြစ်ပေးပါ။");
+    const d = await api<{ project: Project }>(
+      `/api/projects/${project.id}/script/shorten`, jsonInit("POST", { consent: true, index: i, part: project.activePart }));
+    applyProject(d.project);
+    setNotice(`စာကြောင်း ${i + 1} တိုပြီးပါပြီ — 🎙️ နဲ့ အသံ ပြန်ထုတ်ပေးပါ။`);
+  });
+
+  const regenVoiceLine = (i: number) => run(`စာကြောင်း ${i + 1} အသံ ပြန်ထုတ်နေပါတယ်…`, async () => {
+    if (!project) return;
+    const d = await api<{ project: Project }>(
+      `/api/projects/${project.id}/voice`, jsonInit("POST", { voice: voiceName, speed, index: i, part: project.activePart }));
+    applyProject(d.project);
+    setNotice(`စာကြောင်း ${i + 1} အသံ ပြန်ရပါပြီ။`);
   });
 
   const updateSettings = async (patch: Partial<Settings>) => {
@@ -433,6 +687,18 @@ export default function App() {
           )}
 
           {project.lines.length > 0 && (
+            <StudioPanel project={project} busy={busy}
+              onAnalyze={studioAnalyze} onToggleLock={toggleLock}
+              onShorten={shortenLineUi} onRegenVoice={regenVoiceLine}
+              onEditLine={(i, text) => {
+                const lines = [...project.lines];
+                lines[i] = { ...lines[i], text };
+                setProject({ ...project, lines });
+              }}
+              onSaveLines={() => saveLines(project.lines).catch(() => {})} />
+          )}
+
+          {project.lines.length > 0 && (
             <div className="space-y-2">
               <p className="font-bold text-goldlight">စာကြောင်း {project.lines.length} ကြောင်း (ပြင်လို့ရပါတယ်)</p>
               {project.lines.map((line, i) => (
@@ -576,6 +842,38 @@ export default function App() {
             <label className={label}>Music ပမာဏ {Math.round(project.settings.musicVolume * 100)}%</label>
             <input type="range" min={0} max={1} step={0.02} value={project.settings.musicVolume}
               onChange={(e) => updateSettings({ musicVolume: Number(e.target.value) })} className="w-full" />
+          </div>
+
+          <div className="space-y-2 rounded-2xl bg-black/30 p-3">
+            <p className="font-bold text-goldlight">🎛️ Sync-lock export</p>
+            <label className="flex items-start gap-2 text-sm">
+              <input type="checkbox" checked={project.settings.syncLock !== false}
+                onChange={(e) => updateSettings({ syncLock: e.target.checked })} className="mt-1 h-5 w-5" />
+              Sync-lock ဖွင့်ထားမယ် — segment အသံက သတ်မှတ်အချိန်ကျော်ရင် export ပိတ်မယ် (drift 0ms)
+            </label>
+            <label className="flex items-start gap-2 text-sm">
+              <input type="checkbox" checked={project.settings.duckAmbience !== false}
+                onChange={(e) => updateSettings({ duckAmbience: e.target.checked })} className="mt-1 h-5 w-5" />
+              မူရင်းအသံကို ambience bed အဖြစ် dub အောက်မှာ duck လုပ်မယ် (stem separation အစစ် မဟုတ်ပါ)
+            </label>
+            <label className="flex items-start gap-2 text-sm">
+              <input type="checkbox" checked={Boolean(project.settings.burnSubs)}
+                onChange={(e) => updateSettings({ burnSubs: e.target.checked })} className="mt-1 h-5 w-5" />
+              မြန်မာစာတန်းထိုး video ထဲ ထည့်ထုတ်မယ် (ပုံမှန်က စာတန်းမပါ — ကိုယ်တိုင်ထည့်ဖို့)
+            </label>
+            {(project.segments || []).filter((sg) => sg.tts?.fit === "overflow").map((sg) => (
+              <p key={sg.id} className="rounded-lg bg-red-900/40 p-2 text-sm">
+                ⛔ Segment #{sg.id + 1} ({stampMs(sg.start_ms)}–{stampMs(sg.end_ms)}): {sg.tts!.overflow_ms}ms ကျော်နေပါတယ် — Script အဆင့်မှာ ✂️ Shorten / unlock လုပ်ပါ။
+              </p>
+            ))}
+            <div className="grid grid-cols-3 gap-2 text-center text-sm font-bold">
+              <a href={`/api/projects/${project.id}/files/srt?part=${project.activePart}`} download
+                className="rounded-xl border border-gold py-2 text-goldlight">.srt</a>
+              <a href={`/api/projects/${project.id}/files/ass?part=${project.activePart}`} download
+                className="rounded-xl border border-gold py-2 text-goldlight">.ass</a>
+              <a href={`/api/projects/${project.id}/files/audit?part=${project.activePart}`} download
+                className="rounded-xl border border-gold py-2 text-goldlight">Timing audit JSON</a>
+            </div>
           </div>
 
           <button className={btn} disabled={Boolean(busy) || render?.status === "rendering" || render?.status === "queued"}

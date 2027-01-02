@@ -1,9 +1,13 @@
+import { buildSegments } from "./studio.js";
 // Parts workflow: split a long source video into exportable parts.
 // Each part owns its script, voice, settings snapshot and output files.
 export const PART_LENGTHS = [60, 70, 90, 120];
 export const DEFAULT_SETTINGS = {
   aspect: "9:16", flip: false, filter: "none", blurBand: "none", blurSize: 18,
   originalVolume: 0.15, musicVolume: 0.12,
+  // Time-locked studio: block export on overflow, ducked ambience bed,
+  // burned-in subtitles opt-in (default subtitle-free).
+  syncLock: true, duckAmbience: true, burnSubs: false,
 };
 
 export function clampPartLength(value) {
@@ -40,7 +44,7 @@ export function emptyPart(range, settings = DEFAULT_SETTINGS) {
   return {
     n: range.n, start: range.start, duration: range.duration,
     dir: `parts/${range.n}`,
-    hook: "", titles: [], captions: [], rightsNote: "", lines: [], analysis: null,
+    hook: "", titles: [], captions: [], rightsNote: "", lines: [], analysis: null, studio: null,
     voice: null, musicFile: null, output: null,
     settings: { ...DEFAULT_SETTINGS, ...settings },
   };
@@ -72,7 +76,7 @@ export function ensureParts(project) {
       dir: "", // legacy files live at project root (voice/, output.mp4)
       hook: project.hook || "", titles: project.titles || [],
       captions: project.captions || [], rightsNote: project.rightsNote || "",
-      lines: project.lines || [], analysis: project.analysis || null, voice: project.voice || null,
+      lines: project.lines || [], analysis: project.analysis || null, studio: project.studio || null, voice: project.voice || null,
       musicFile: project.musicFile || null, output: project.output || null,
       settings: { ...DEFAULT_SETTINGS, ...(project.settings || {}) },
     }];
@@ -98,15 +102,20 @@ export function syncTop(project) {
     project.segment = { start: part.start, duration: part.duration };
     project.hook = part.hook; project.titles = part.titles;
     project.captions = part.captions; project.rightsNote = part.rightsNote;
-    project.lines = part.lines; project.analysis = part.analysis || null; project.voice = part.voice;
+    project.lines = part.lines; project.analysis = part.analysis || null; project.studio = part.studio || null; project.voice = part.voice;
     project.musicFile = part.musicFile; project.output = part.output;
     project.settings = part.settings;
   }
   return project;
 }
 
-/** Public shape: parts carry computed status badges. */
+/** Public shape: parts carry status badges + locked studio segments. */
 export function publicParts(project) {
   ensureParts(project);
-  return { ...project, parts: project.parts.map(withStatus) };
+  const parts = project.parts.map((part) => ({
+    ...withStatus(part),
+    segments: buildSegments(part),
+  }));
+  const active = parts.find((x) => x.n === project.activePart) || parts[0];
+  return { ...project, parts, segments: active?.segments || [] };
 }
