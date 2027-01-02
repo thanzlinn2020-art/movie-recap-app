@@ -17,6 +17,11 @@ const SUMMARY_STYLE = [
   "Use NO punctuation marks at all in the lines: no ။, no commas, no ? and no !. The lines become subtitles, so punctuation only gets in the way.",
 ];
 
+const TTS_STYLE = [
+  "PRONUNCIATION SPELLING: write words the way they are pronounced so AI voice reads them easily, e.g. ကျွန်တော် as ကျနော်, သူတို့ as သူဒို့, မိတ်ဆွေတို့ as မိတ်ဆွေဒို့. Meaning must never change.",
+  "PAUSE MARKS: use , for a short pause, ; for a medium pause, and ! at sentence ends / long pauses. Never use ၊ or ။.",
+  "Keep each line timestamp [m:ss] exactly as required; timestamps are timing only and are never spoken.",
+];
 const PROMPTS = {
   translate: [
     "You are a professional subtitle translator.",
@@ -97,8 +102,8 @@ export function cleanBurmeseScript(text) {
       const m = line.trim().match(/^(\[\d{1,3}:[0-5]\d(?:\.\d)?\])\s*(.*)$/);
       const stamp = m ? `${m[1]} ` : "";
       const body = (m ? m[2] : line)
-        .replace(/[။,!?၊"]/g, "")
-        .replace(/[^\u1000-\u109F\s\d]/g, "")
+        .replace(/[။?၊"]/g, "")
+        .replace(/[^\u1000-\u109F\s\d,;!]/g, "")
         .replace(/\s+/g, " ")
         .trim();
       return body ? stamp + body : "";
@@ -158,7 +163,7 @@ export default async function handler(req, res) {
     return sendError(res, 500, MISSING_KEY_MESSAGE);
   }
 
-  const prompt = transcript ? TRANSCRIPT_PROMPTS[mode] : PROMPTS[mode];
+  const prompt = (transcript ? TRANSCRIPT_PROMPTS[mode] : PROMPTS[mode]) + "\n" + TTS_STYLE.join("\n");
   const content = [{ type: "text", text: prompt }];
   if (transcript) {
     content.push({
