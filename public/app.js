@@ -1341,7 +1341,7 @@ $("generateTtsBtn").addEventListener("click", async () => {
   if (timedLines) {
     for (const line of timedLines) {
       const last = timedGroups[timedGroups.length - 1];
-      if (last && last.text.length + line.text.length <= 45 && line.start - last.start < 8) {
+      if (last && last.text.length + line.text.length <= 30 && line.start - last.start < 4) {
         last.text += ` ${line.text}`;
       } else {
         timedGroups.push({ start: line.start, text: line.text });
@@ -2673,7 +2673,7 @@ async function exportVideo() {
         let rate = narrationRate;
         const speechDuration = seg.buffer.duration / narrationRate;
         if (speechDuration > available) {
-          rate = narrationRate * Math.min(speechDuration / available, 1.6);
+          rate = narrationRate * Math.min(speechDuration / available, 1.15);
         }
         const src = actx.createBufferSource();
         src.buffer = seg.buffer;
@@ -2917,7 +2917,7 @@ $("easyGenerateBtn").addEventListener("click", async () => {
     // Fixed easy-mode settings, mirrored into the manual controls.
     document.querySelector('input[name="scriptMode"][value="summary"]').checked = true;
     $("voiceSelect").value = $("easyVoiceSelect").value;
-    $("speedRange").value = "1.3";
+    $("speedRange").value = "1.0";
     $("scriptConsent").checked = true;
     $("ttsConsent").checked = true;
     refreshSpeedInfo();
@@ -2951,7 +2951,7 @@ $("easyGenerateBtn").addEventListener("click", async () => {
     phase = 1;
     setEasyChecklist(phase);
     $("voiceSelect").value = $("easyVoiceSelect").value;
-    $("speedRange").value = "1.3";
+    $("speedRange").value = "1.0";
     refreshSpeedInfo();
     refreshButtons();
     const prevNarrationId = state.narrationId;
@@ -3378,7 +3378,7 @@ $("restartBtn").addEventListener("click", () => {
   $("aiThumbnailRegenBtn").hidden = true;
   $("flipToggle").checked = false;
   applyFlipPreview();
-  $("speedRange").value = "1.3";
+  $("speedRange").value = "1.0";
   $("trimStart").value = "0";
   goToStep(1);
   showStatus("အသစ် စလိုက်ပါပြီ။ ဗီဒီယို အသစ် ရွေးနိုင်ပါပြီ။", "ok");
