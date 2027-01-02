@@ -3004,7 +3004,7 @@ $("easyGenerateBtn").addEventListener("click", async () => {
   let phase = 0;
   try {
     // Fixed easy-mode settings, mirrored into the manual controls.
-    document.querySelector('input[name="scriptMode"][value="summary"]').checked = true;
+    document.querySelector(`input[name="scriptMode"][value="${window.__studioMode === "translate" ? "translate" : "summary"}"]`).checked = true;
     $("voiceSelect").value = $("easyVoiceSelect").value;
     $("speedRange").value = "1.3";
     $("scriptConsent").checked = true;

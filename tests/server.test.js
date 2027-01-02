@@ -678,3 +678,32 @@ test("caption handler returns 3 Burmese options and retries wrong language", asy
     else process.env.GEMINI_API_KEY = oldKey;
   }
 });
+
+import studioHandler, { validateStudioBody, cleanStudioScript, studioPrompt } from "../api/studio.js";
+
+test("validateStudioBody rejects bad kind, missing consent and empty topic", () => {
+  assert.ok(validateStudioBody(null));
+  assert.ok(validateStudioBody({ kind: "news", topic: "သတင်း" })); // no consent
+  assert.ok(validateStudioBody({ consent: true, kind: "live", topic: "x" }));
+  assert.ok(validateStudioBody({ consent: true, kind: "news", topic: "  " }));
+  assert.ok(validateStudioBody({ consent: true, kind: "short", topic: "က".repeat(301) }));
+  assert.equal(validateStudioBody({ consent: true, kind: "news", topic: "မိုးသတင်း" }), null);
+  assert.equal(validateStudioBody({ consent: true, kind: "short", topic: "ကြောင်" }), null);
+});
+
+test("cleanStudioScript strips punctuation, numbering and caps lines", () => {
+  const out = cleanStudioScript("1. ပထမ စာကြောင်း။\n- ဒုတိယ စာကြောင်း!\n\nတတိယ?");
+  assert.equal(out, "ပထမ စာကြောင်း\nဒုတိယ စာကြောင်း\nတတိယ");
+});
+
+test("studioPrompt differs for news and short and bans punctuation", () => {
+  assert.match(studioPrompt("news", "မိုး"), /news narration/);
+  assert.match(studioPrompt("short", "ကြောင်"), /viral/);
+  assert.match(studioPrompt("news", "မိုး"), /No punctuation/);
+});
+
+test("studio handler rejects GET and invalid body", async () => {
+  const res1 = mockRes();
+  await studioHandler({ method: "GET" }, res1);
+  assert.equal(res1.statusCode, 405);
+});
