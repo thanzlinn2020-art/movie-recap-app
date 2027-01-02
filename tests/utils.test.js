@@ -529,7 +529,7 @@ test("parseTimedScript reads scene timestamps and rejects untimed text", () => {
   assert.deepEqual(timed.map((t) => t.start), [0, 7, 83]);
   assert.equal(timed[1].text, "ဒုတိယ စာကြောင်း");
   assert.equal(parseTimedScript("အချိန်မပါတဲ့ စာသား\nနောက်တစ်ကြောင်း"), null);
-  assert.equal(parseTimedScript("[0:07] နောက်ကျ\n[0:03] စော"), null);
+  assert.deepEqual(parseTimedScript("[1:03] ပထမ\n[1:03] ဒုတိယ").map((l) => l.start), [63, 63.1]);
   assert.equal(stripTimedScript("[0:00] ပထမ\n[0:07] ဒုတိယ"), "ပထမ\nဒုတိယ");
 });
 
