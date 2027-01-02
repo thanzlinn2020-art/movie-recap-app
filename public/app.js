@@ -6,7 +6,8 @@ import {
   effectiveDuration, appliedPlaybackRate, autoFitSpeed, clampSubtitlePos,
   segmentCount, audioChunkRanges, splitSamples, frameCountForSegment, speechBounds,
   framesForChunk, snapSubtitlePos, fontFamilyFromFileName, isSupportedFontFile,
-  parseTimedScript, stripTimedScript, timedSegmentCues,
+  parseTimedScript, stripTimedScript, timedSegmentCues, stripSpeakerLabels,
+  compressSilenceGaps,
   formatScriptTime, parseScriptTime, buildTimedScript,
   createLatestToken, computeFraming, outputSizeForAspect, easyStepStates,
   FRAMING_ASPECTS, FRAMING_MODES,
@@ -890,6 +891,7 @@ async function callScriptApi(payload) {
 $("generateScriptBtn").addEventListener("click", async () => {
   if (!state.videoFile || !$("scriptConsent").checked) return;
   const mode = document.querySelector('input[name="scriptMode"]:checked').value;
+  const lang = $("scriptLangSelect")?.value || "my";
   const btn = $("generateScriptBtn");
   btn.disabled = true;
   btn.textContent = "လုပ်နေပါတယ်… ခဏစောင့်ပါ";
@@ -963,7 +965,7 @@ $("generateScriptBtn").addEventListener("click", async () => {
     const notes = [];
     if (transcript) {
       showStatus(`${partLabel()} အတွက် Gemini AI ဆီ ပို့ပြီး စာသား ထုတ်နေပါတယ်…`, "info", true);
-      script = await callScriptApi({ mode, consent: true, frames, transcript });
+      script = await callScriptApi({ mode, lang, consent: true, frames, transcript });
       notes.push(transcriptProvider === "groq"
         ? "Groq နဲ့ အသံကို စာသားပြောင်းပြီး Gemini က ရေးပေးတာပါ။"
         : "AssemblyAI နဲ့ အသံကို စာသားပြောင်းပြီး Gemini က ရေးပေးတာပါ။");
@@ -990,6 +992,7 @@ $("generateScriptBtn").addEventListener("click", async () => {
           const chunkFrames = framesForChunk(frames, chunk);
           scripts.push(await callScriptApi({
             mode,
+            lang,
             consent: true,
             frames: chunkFrames.length ? chunkFrames : frames.slice(0, 2),
             audio: chunk.audio,
@@ -1010,7 +1013,7 @@ $("generateScriptBtn").addEventListener("click", async () => {
     } else {
       // Frames only (no usable audio).
       showStatus(`${partLabel()} အတွက် Gemini AI ဆီ ပို့ပြီး စာသား ထုတ်နေပါတယ်…`, "info", true);
-      script = await callScriptApi({ mode, consent: true, frames, audio: null });
+      script = await callScriptApi({ mode, lang, consent: true, frames, audio: null });
     }
 
     $("scriptText").value = script;
@@ -1340,11 +1343,13 @@ $("generateTtsBtn").addEventListener("click", async () => {
   const timedGroups = [];
   if (timedLines) {
     for (const line of timedLines) {
+      // Speaker labels (A)/(B) are for the editor only — never spoken.
+      const spoken = stripSpeakerLabels(line.text);
       const last = timedGroups[timedGroups.length - 1];
-      if (last && last.text.length + line.text.length <= 30 && line.start - last.start < 4) {
-        last.text += ` ${line.text}`;
+      if (last && last.text.length + spoken.length <= 30 && line.start - last.start < 4) {
+        last.text += ` ${spoken}`;
       } else {
-        timedGroups.push({ start: line.start, text: line.text });
+        timedGroups.push({ start: line.start, text: spoken });
       }
     }
   }
@@ -2505,11 +2510,21 @@ async function exportVideo() {
   const videoRate = $("videoSpeedSync")?.checked ? currentSpeed() : 1;
   const videoDurationOut = trimDuration / videoRate;
   const effNarrationRaw = narrationEffectiveDuration();
-  const effNarration = state.narrationSegments?.length
+  // Silence-cut: compress >1.5s silent gaps between narration segments
+  // to 0.5s. Shifted starts drive BOTH audio scheduling and cues below.
+  const silenceCut = Boolean($("silenceCutToggle")?.checked);
+  const segFactor = state.narrationBakedSpeed / currentSpeed();
+  const exportSegments = state.narrationSegments?.length
+    ? (silenceCut
+      ? compressSilenceGaps(state.narrationSegments.map((seg) => ({
+          ...seg, duration: (seg.duration || 0) * segFactor,
+        })))
+      : state.narrationSegments)
+    : null;
+  const effNarration = exportSegments?.length
     ? (() => {
-        const factor = state.narrationBakedSpeed / currentSpeed();
-        const last = state.narrationSegments[state.narrationSegments.length - 1];
-        return (last.start - trimStart) / videoRate + (last.duration || 0) * factor;
+        const last = exportSegments[exportSegments.length - 1];
+        return (last.start - trimStart) / videoRate + (last.duration || 0) * (silenceCut ? 1 : segFactor);
       })()
     : effNarrationRaw;
   let renderDuration = videoDurationOut;
@@ -2536,10 +2551,14 @@ async function exportVideo() {
     : null;
   let timeline = !burn
     ? []
-    : cueResult
-      ? cueResult.cues
-      : applyCueOffset(cueTimeline(script, trimDuration), subtitleOffset());
-  if (cueResult?.mode === "timed" && videoRate !== 1) {
+    : silenceCut && exportSegments?.length && state.narrationScript === script
+      ? applyCueOffset(timedSegmentCues(exportSegments.map((seg) => ({
+          start: seg.start, text: seg.text, duration: seg.duration,
+        }))), subtitleOffset())
+      : cueResult
+        ? cueResult.cues
+        : applyCueOffset(cueTimeline(script, trimDuration), subtitleOffset());
+  if ((cueResult?.mode === "timed" || (silenceCut && exportSegments?.length)) && videoRate !== 1) {
     // Scene start times compress/stretch with the video; each cue's own
     // spoken duration stays as-is.
     timeline = timeline.map((cue) => {
@@ -2615,7 +2634,7 @@ async function exportVideo() {
     let narrationBuffer = null;
     const narrationSegmentBuffers = [];
     if (state.narrationSegments?.length && state.narrationScript === script) {
-      for (const seg of state.narrationSegments) {
+      for (const seg of (exportSegments || state.narrationSegments)) {
         const buf = await seg.blob.arrayBuffer();
         narrationSegmentBuffers.push({
           start: seg.start,

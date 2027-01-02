@@ -896,7 +896,8 @@ export function speechBounds(samples, sampleRate) {
 }
 
 /**
- * Time-anchored script lines: "[0:07] text". The script generator stamps
+ * Time-anchored script lines: "[0:07] text" or "[0:07] (A) text"
+ * (optional speaker label kept in text for the editor). The script generator stamps
  * each line with when it should start so narration/subtitles land on the
  * scene they describe instead of drifting across the whole segment.
  * Returns [{ start, text }] or null when the script is not timed.
@@ -918,9 +919,35 @@ export function parseTimedScript(text) {
 }
 
 export function stripTimedScript(text) {
-  return String(text || "")
-    .replace(/^\s*\[\d{1,3}:[0-5]\d(?:\.\d)?\]\s*/gm, "")
+  return stripSpeakerLabels(String(text || "")
+    .replace(/^\s*\[\d{1,3}:[0-5]\d(?:\.\d)?\]\s*/gm, ""))
     .trim();
+}
+
+/** Remove speaker labels like (A)/(B) so TTS never speaks them. */
+export function stripSpeakerLabels(text) {
+  return String(text || "").replace(/(^|[ \t])\([A-Z]\)[ \t]*/gm, "$1").replace(/[ \t]+/g, " ").trim();
+}
+
+/**
+ * Silence-cut: compress silent gaps between narration segments longer
+ * than maxGap down to targetGap by shifting later segments earlier.
+ * Pure: returns new segment objects, input untouched.
+ */
+export function compressSilenceGaps(segments, maxGap = 1.5, targetGap = 0.5) {
+  if (!Array.isArray(segments)) return [];
+  let shift = 0;
+  return segments.map((seg, i) => {
+    const start = Math.max(0, (Number(seg?.start) || 0) - shift);
+    const out = { ...seg, start };
+    const next = segments[i + 1];
+    if (next) {
+      const end = (Number(seg?.start) || 0) + Math.max(0, Number(seg?.duration) || 0);
+      const gap = (Number(next.start) || 0) - end;
+      if (gap > maxGap) shift += gap - targetGap;
+    }
+    return out;
+  });
 }
 
 /**
@@ -942,7 +969,7 @@ export function timedSegmentCues(segments) {
       duration = Number.isFinite(nextStart) ? nextStart - start : 4;
     }
     duration = Math.min(duration, Math.max(0.5, nextStart - start));
-    for (const cue of cueTimeline(String(seg?.text || ""), duration)) {
+    for (const cue of cueTimeline(stripSpeakerLabels(String(seg?.text || "")), duration)) {
       cues.push({ start: start + cue.start, end: start + cue.end, text: cue.text });
     }
   });

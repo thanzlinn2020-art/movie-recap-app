@@ -294,7 +294,8 @@ test("isSupportedFontFile accepts font extensions only", () => {
 import {
   cueTimelineFromChunks, scaleCues, applyCueOffset,
   alignCuesToWords, buildSrtFromCues, normalizeAlignChars, speechBounds,
-  parseTimedScript, stripTimedScript, timedSegmentCues,
+  parseTimedScript, stripTimedScript, timedSegmentCues, stripSpeakerLabels,
+  compressSilenceGaps,
   formatScriptTime, parseScriptTime, buildTimedScript,
 } from "../public/utils.js";
 
@@ -569,4 +570,26 @@ test("buildTimedScript sorts edited lines and keeps times increasing", () => {
   ]);
   assert.equal(built, "[0:00] ပထမ\n[0:10] ဒုတိယ\n[0:10.1] တတိယ");
   assert.ok(parseTimedScript(built));
+});
+
+test("speaker labels kept by parser/editor, stripped for TTS and cues", () => {
+  const lines = parseTimedScript("[0:03] (A) မင်္ဂလာပါ!\n[0:06] (B) နေကောင်းလား!");
+  assert.equal(lines[0].text, "(A) မင်္ဂလာပါ!");
+  assert.equal(stripSpeakerLabels(lines[1].text), "နေကောင်းလား!");
+  assert.equal(stripTimedScript("[0:03] (A) မင်္ဂလာပါ!"), "မင်္ဂလာပါ!");
+  const cues = timedSegmentCues(lines.map((l) => ({ ...l, duration: 2 })));
+  assert.ok(cues.every((c) => !/\([AB]\)/.test(c.text)));
+});
+
+test("compressSilenceGaps shifts later segments earlier", () => {
+  const segs = [
+    { start: 0, duration: 2, text: "a" },
+    { start: 6, duration: 2, text: "b" },   // 4s gap -> 0.5
+    { start: 9, duration: 1, text: "c" },   // 1s gap kept
+    { start: 20, duration: 1, text: "d" },  // 10s gap -> 0.5
+  ];
+  const out = compressSilenceGaps(segs);
+  assert.deepEqual(out.map((x) => x.start), [0, 2.5, 5.5, 7]);
+  assert.equal(segs[1].start, 6); // input untouched
+  assert.deepEqual(compressSilenceGaps([]), []);
 });

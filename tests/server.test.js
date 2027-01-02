@@ -519,7 +519,7 @@ test("callGemini skips a model that just returned 503 on the next request", asyn
 });
 
 
-import scriptHandler, { isMostlyMyanmar } from "../api/script.js";
+import scriptHandler, { isMostlyMyanmar, isMostlyLang, cleanBurmeseScript, cleanLangScript, buildScriptPrompt } from "../api/script.js";
 
 test("script handler labels frames with timestamps and asks for chronological narration", async () => {
   const oldFetch = globalThis.fetch;
@@ -667,4 +667,18 @@ test("caption handler returns 3 Burmese options and retries wrong language", asy
     if (oldKey === undefined) delete process.env.GEMINI_API_KEY;
     else process.env.GEMINI_API_KEY = oldKey;
   }
+});
+
+test("language prompts, cleaning and validation per chosen language", () => {
+  assert.ok(buildScriptPrompt("translate", "th", false).includes("ENTIRE output in natural, fluent Thai"));
+  assert.ok(buildScriptPrompt("translate", "th", false).includes("SPEAKER SEPARATION"));
+  assert.ok(buildScriptPrompt("translate", "my", false).includes("PRONUNCIATION SPELLING"));
+  assert.ok(!buildScriptPrompt("summary", "ja", false).includes("PRONUNCIATION SPELLING"));
+  assert.equal(isMostlyLang("[0:03] (A) สวัสดีครับ วันนี้อากาศดีมากเลยครับ", "th"), true);
+  assert.equal(isMostlyLang("[0:03] (A) こんにちは、今日はいい天気ですね", "ja"), true);
+  assert.equal(isMostlyLang("[0:03] (A) Hello there, how are you today", "en"), true);
+  assert.equal(isMostlyLang("မြန်မာ စာသား ဖြစ်ပါတယ် ရှင်", "th"), false);
+  // Thai/Japanese/English text survives cleaning; Burmese keeps speaker label.
+  assert.equal(cleanLangScript("[0:03] (A) สวัสดีครับ!"), "[0:03] (A) สวัสดีครับ!");
+  assert.equal(cleanBurmeseScript("[0:03] (A) မင်္ဂလာပါ!"), "[0:03] (A) မင်္ဂလာပါ!");
 });

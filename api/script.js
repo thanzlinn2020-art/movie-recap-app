@@ -22,12 +22,41 @@ const TTS_STYLE = [
   "PAUSE MARKS: use , for a short pause, ; for a medium pause, and ! at sentence ends / long pauses. Never use ၊ or ။.",
   "Keep each line timestamp [m:ss] exactly as required; timestamps are timing only and are never spoken.",
 ];
+export const SCRIPT_LANGS = {
+  my: { name: "Burmese", script: "Myanmar Unicode" },
+  en: { name: "English", script: "Latin (English) script" },
+  th: { name: "Thai", script: "Thai script" },
+  ja: { name: "Japanese", script: "Japanese script (kana/kanji)" },
+};
+
+const SPEAKER_RULE = [
+  "SPEAKER SEPARATION: listen to who is speaking. Prefix EVERY line after its timestamp with a speaker label like (A) or (B): [0:03] (A) text. The same person always keeps the same letter; a new voice gets the next letter (C), (D). Never write speaker names.",
+].join("\n");
+
+/** Full prompt for mode/lang. Burmese keeps phonetic+pause rules. */
+export function buildScriptPrompt(mode, lang, hasTranscript) {
+  const base = hasTranscript ? TRANSCRIPT_PROMPTS[mode] : PROMPTS[mode];
+  const parts = [base];
+  if (mode === "translate") parts.push(SPEAKER_RULE);
+  if (lang === "my") {
+    parts.push(TTS_STYLE.join("\n"));
+  } else {
+    const L = SCRIPT_LANGS[lang];
+    parts.push([
+      `OUTPUT LANGUAGE OVERRIDE: write the ENTIRE output in natural, fluent ${L.name} using ${L.script} only, ignoring any earlier instruction to write Burmese.`,
+      "Keep the same [m:ss] timestamp at the start of every line, the same line order, and complete faithful meaning — nothing skipped, shortened or added.",
+      "Use natural punctuation for that language. Timestamps and speaker labels are timing/identity marks only and are never spoken.",
+    ].join("\n"));
+  }
+  return parts.join("\n");
+}
+
 const PROMPTS = {
   translate: [
     "You are a professional subtitle translator.",
     "The input contains still frames from a short video clip and, when available, its audio track.",
     "Translate ONLY the spoken dialogue you can actually hear in the audio into natural, fluent Burmese (Myanmar Unicode).",
-    "Do NOT summarize. Do NOT add narration, explanations, speaker labels, or any plot detail that is not spoken.",
+    "Do NOT summarize. Do NOT add narration, explanations, or any plot detail that is not spoken. The ONLY label allowed is the speaker label described below.",
     "COMPLETENESS IS THE TOP RULE: translate EVERY spoken sentence completely, from the first word to the last, in the exact original order. Never skip, shorten, merge away or summarize any line, even short replies like yes, no, wait, or a name being called.",
     "Keep every name, number, place, question, command, joke, insult, emotion and repeated word with the same meaning and tone as the original speaker. If the original is angry, sad, joking or shouting, the Burmese must sound the same.",
     "Before answering, silently check: does my output contain every dialogue line I heard, in order, with nothing missing and nothing added? If a line is long, split it into two timestamped lines instead of shortening it.",
@@ -54,7 +83,7 @@ const TRANSCRIPT_PROMPTS = {
     "You are a professional subtitle translator.",
     "Below is a speech-to-text transcript of the dialogue in a short video clip, plus still frames from the clip.",
     "Translate the transcript faithfully into natural, fluent Burmese (Myanmar Unicode).",
-    "Do NOT summarize. Do NOT add narration, explanations, speaker labels, or any plot detail that is not in the transcript.",
+    "Do NOT summarize. Do NOT add narration, explanations, or any plot detail that is not in the transcript. The ONLY label allowed is the speaker label described below.",
     "COMPLETENESS IS THE TOP RULE: translate EVERY sentence in the transcript completely, first to last, exact order. Never skip, shorten, merge away or summarize any line, even short replies.",
     "Keep every name, number, place, question, command, joke, insult, emotion and repeated word with the same meaning and tone.",
     "Before answering, silently count the transcript sentences and make sure your output covers all of them. Split long lines into two timestamped lines instead of shortening.",
@@ -89,7 +118,9 @@ export function isMostlyMyanmar(text) {
 
 /** Foreign letters mixed into Burmese (e.g. Hebrew/Arabic/Latin fragments). */
 export function hasForeignLetters(text) {
-  const str = String(text || "").replace(/\[\d{1,3}:[0-5]\d(?:\.\d)?\]/g, "");
+  const str = String(text || "")
+    .replace(/\[\d{1,3}:[0-5]\d(?:\.\d)?\]/g, "")
+    .replace(/\([A-Z]\)/g, "");
   const foreign = (str.match(/[^\u1000-\u109F\s\d]/g) || []).filter((c) => /\p{L}/u.test(c));
   return foreign.length > 0;
 }
@@ -99,15 +130,42 @@ export function cleanBurmeseScript(text) {
   return String(text || "")
     .split(/\n+/)
     .map((line) => {
-      const m = line.trim().match(/^(\[\d{1,3}:[0-5]\d(?:\.\d)?\])\s*(.*)$/);
-      const stamp = m ? `${m[1]} ` : "";
-      const body = (m ? m[2] : line)
+      const m = line.trim().match(/^(\[\d{1,3}:[0-5]\d(?:\.\d)?\])\s*(\([A-Z]\))?\s*(.*)$/);
+      const stamp = m ? `${m[1]} ${m[2] ? `${m[2]} ` : ""}` : "";
+      const body = (m ? m[3] : line)
         .replace(/[။?၊"]/g, "")
         .replace(/[^\u1000-\u109F\s\d,;!]/g, "")
         .replace(/\s+/g, " ")
         .trim();
       return body ? stamp + body : "";
     })
+    .filter(Boolean)
+    .join("\n");
+}
+
+const LANG_SCRIPT_RE = {
+  my: /[\u1000-\u109F]/g,
+  en: /[A-Za-z]/g,
+  th: /[\u0E00-\u0E7F]/g,
+  ja: /[\u3040-\u30FF\u4E00-\u9FFF]/g,
+};
+
+/** True when most letters belong to the chosen language's script. */
+export function isMostlyLang(text, lang) {
+  const str = String(text || "")
+    .replace(/\[\d{1,3}:[0-5]\d(?:\.\d)?\]/g, "")
+    .replace(/\([A-Z]\)/g, "");
+  const letters = (str.match(/\p{L}/gu) || []).length;
+  const mine = (str.match(LANG_SCRIPT_RE[lang] || LANG_SCRIPT_RE.my) || []).length;
+  return mine >= 10 && letters > 0 && mine / letters >= 0.5;
+}
+
+/** Clean a non-Burmese script without stripping its own script. */
+export function cleanLangScript(text) {
+  return String(text || "")
+    .replace(/```[a-z]*|```/g, "")
+    .split(/\n+/)
+    .map((line) => line.trim().replace(/^["“]|["”]$/g, "").trim())
     .filter(Boolean)
     .join("\n");
 }
@@ -124,6 +182,7 @@ export default async function handler(req, res) {
     return sendError(res, 400, "AI ဆီ မပို့ခင် ခွင့်ပြုချက်ကို အရင် အမှန်ခြစ်ပေးပါ။");
   }
   const mode = body.mode;
+  const lang = SCRIPT_LANGS[body.lang] ? body.lang : "my";
   if (mode !== "translate" && mode !== "summary") {
     return sendError(res, 400, "စာသားထုတ်မယ့် ပုံစံကို ရွေးပေးပါ။");
   }
@@ -163,7 +222,7 @@ export default async function handler(req, res) {
     return sendError(res, 500, MISSING_KEY_MESSAGE);
   }
 
-  const prompt = (transcript ? TRANSCRIPT_PROMPTS[mode] : PROMPTS[mode]) + "\n" + TTS_STYLE.join("\n");
+  const prompt = buildScriptPrompt(mode, lang, Boolean(transcript));
   const content = [{ type: "text", text: prompt }];
   if (transcript) {
     content.push({
@@ -217,16 +276,16 @@ export default async function handler(req, res) {
       callOptions,
     );
     let script = extractText(data);
-    if (script && (!isMostlyMyanmar(script) || hasForeignLetters(script))) {
+    if (script && (!isMostlyLang(script, lang) || (lang === "my" && hasForeignLetters(script)))) {
       // Wrong language/script entirely: one retry with the rule shouted,
       // still inside the same overall budget.
-      console.error("Gemini script was not Burmese; retrying once");
+      console.error("Gemini script was in the wrong language; retrying once");
       const retryContent = [
         {
           type: "text",
           text: "IMPORTANT: Your previous answer was in the wrong language. " +
-            "Write the entire output ONLY in Burmese (Myanmar Unicode script). " +
-            "Do not use Georgian, Russian, English, Hebrew, Arabic or any other script. Every word must be correct Burmese spelling in Myanmar Unicode only.",
+            `Write the entire output ONLY in ${SCRIPT_LANGS[lang].name} (${SCRIPT_LANGS[lang].script}). ` +
+            "Do not mix in Georgian, Russian, Hebrew, Arabic or any other script. Every word must be correct spelling in that language only.",
         },
         ...content,
       ];
@@ -246,13 +305,13 @@ export default async function handler(req, res) {
     if (!script) {
       return sendError(res, 502, "AI က စာသား မထုတ်ပေးနိုင်ခဲ့ပါဘူး။ ထပ်စမ်းကြည့်ပါ။");
     }
-    // Subtitles carry no punctuation and no foreign letters (user
-    // preference); enforce it even when the model ignores the prompt.
-    script = cleanBurmeseScript(script);
-    if (!isMostlyMyanmar(script)) {
+    // Burmese: no foreign letters, pause marks kept. Other languages:
+    // keep their own script/punctuation untouched.
+    script = lang === "my" ? cleanBurmeseScript(script) : cleanLangScript(script);
+    if (!isMostlyLang(script, lang)) {
       return sendError(
         res, 502,
-        "AI က မြန်မာစာနဲ့ မထုတ်ပေးနိုင်ခဲ့ပါဘူး။ ခဏနေမှ ထပ်စမ်းကြည့်ပါ။",
+        "AI က ရွေးထားတဲ့ ဘာသာစကားနဲ့ မထုတ်ပေးနိုင်ခဲ့ပါဘူး။ ခဏနေမှ ထပ်စမ်းကြည့်ပါ။",
       );
     }
     return sendJson(res, 200, { script, modelUsed: data.__modelUsed || primaryModel });

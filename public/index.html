@@ -165,6 +165,15 @@
       </label>
     </fieldset>
 
+    <label class="field-label" for="scriptLangSelect">စာသား ဘာသာစကား</label>
+    <select id="scriptLangSelect">
+      <option value="my" selected>မြန်မာ</option>
+      <option value="en">English</option>
+      <option value="th">ထိုင်း (ภาษาไทย)</option>
+      <option value="ja">ဂျပန် (日本語)</option>
+    </select>
+    <p class="info">ဘာသာပြန် ပုံစံမှာ ဘယ်သူပြောတာလဲ ခွဲပြီး (A) (B) လို့ တပ်ပေးပါမယ်။ အသံထုတ်တဲ့အခါ အဲဒီ အမှတ်အသားတွေကို မဖတ်ပါဘူး။</p>
+
     <div class="notice">
       <p><strong>AI ဆီ ပို့ခင် သိထားရမယ့်အချက်</strong></p>
       <p>မူရင်းဗီဒီယိုအပြည့်အစုံကို မပို့ပါဘူး။ ရွေးထားတဲ့ အပိုင်းထဲက <span id="consentFramesText">ပုံ အများဆုံး ၈ ပုံနဲ့ အဲဒီအပိုင်းရဲ့ ထုတ်ယူထားတဲ့ အသံ (အသံရှည်ရင် အပိုင်းငယ်ခွဲပြီး) ကိုပဲ</span> ဒီ website ရဲ့ ဆာဗာကတစ်ဆင့် ပို့မှာပါ။ Groq / AssemblyAI key ထည့်ထားရင် အသံကို အဲဒီ ဝန်ဆောင်မှုဆီ အရင် ပို့ပြီး စာသားပြောင်းကာ၊ ရလာတဲ့ စာသားနဲ့ ပုံတွေကို Gemini AI ဆီ ပို့ပါမယ်။ Key မထည့်ထားရင် အသံနဲ့ ပုံတွေကို Gemini AI ဆီ တိုက်ရိုက် ပို့ပါမယ်။ ဆာဗာမှာ ဘာမှ သိမ်းမထားပါဘူး။</p>
@@ -440,6 +449,11 @@
       <span class="info">+2 စက္ကန့် (နောက်ကျပေါ်)</span>
     </div>
     <p class="info" id="timingInfo2" aria-live="polite"></p>
+
+    <label class="check-row">
+      <input type="checkbox" id="silenceCutToggle">
+      <span>အသံတိတ်နေတဲ့ အချိန်ရှည်တွေကို ချုံ့မယ် (1.5 စက္ကန့်ထက် ရှည်တဲ့ တိတ်ဆိတ်ချိန်ကို 0.5 စက္ကန့်အထိ လျှော့ပြီး နောက်အသံနဲ့ စာတန်းထိုးကို စောပေါ်စေပါမယ်)</span>
+    </label>
 
     <label class="check-row">
       <input type="checkbox" id="burnSubtitles" checked>
