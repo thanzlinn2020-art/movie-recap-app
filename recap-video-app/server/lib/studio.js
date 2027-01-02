@@ -14,7 +14,7 @@ import { run } from "./ffmpeg.js";
 
 export const CHARS_PER_SECOND = 8;      // natural Burmese TTS pace (chars)
 export const SYLLABLES_PER_SECOND = 4.2; // approx Burmese syllables at that pace
-export const MAX_PACE_FACTOR = 1.25;     // micro-pacing ceiling (atempo)
+export const MAX_PACE_FACTOR = 1.35;     // micro-pacing ceiling (atempo)
 export const VAD_SNAP_TOLERANCE_S = 0.3; // snap boundary within ±300ms
 export const SILENCE_MERGE_LIMIT_S = 0.6; // never merge across silence >600ms
 
@@ -152,10 +152,20 @@ export function fitDecision({ ttsMs, startMs, endMs, locked = true, nextStartMs 
     if (ratio <= MAX_PACE_FACTOR) {
       return { fit: "paced", pace_factor: r2(ratio * 100) / 100, placed_end_ms: endMs, overflow_ms: 0 };
     }
+    // Locked start never moves, but following SILENCE (until next segment
+    // start) is usable room: dub may finish in the gap, never overlap next.
+    const gapMs = Math.max(slotMs, (nextStartMs ?? endMs) - startMs);
+    if (tts <= gapMs) {
+      return { fit: "gap", pace_factor: 1, placed_end_ms: startMs + tts, overflow_ms: 0 };
+    }
+    const gapRatio = tts / gapMs;
+    if (gapRatio <= MAX_PACE_FACTOR) {
+      return { fit: "gap", pace_factor: r2(gapRatio * 100) / 100, placed_end_ms: startMs + gapMs, overflow_ms: 0 };
+    }
     return {
-      fit: "overflow", pace_factor: r2(ratio * 100) / 100,
+      fit: "overflow", pace_factor: r2(gapRatio * 100) / 100,
       placed_end_ms: startMs + Math.round(tts / MAX_PACE_FACTOR),
-      overflow_ms: Math.round(tts / MAX_PACE_FACTOR) - slotMs,
+      overflow_ms: Math.round(tts / MAX_PACE_FACTOR) - gapMs,
     };
   }
   const availMs = Math.max(slotMs, (nextStartMs ?? endMs) - startMs);

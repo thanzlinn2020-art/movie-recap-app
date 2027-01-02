@@ -81,7 +81,8 @@ test("fitDecision: pad / pace / overflow / unlock spill / still blocked", () => 
   assert.equal(paced.placed_end_ms, 3500);
   const over = fitDecision({ ttsMs: 4000, startMs: 1000, endMs: 3500 });
   assert.equal(over.fit, "overflow");
-  assert.equal(over.overflow_ms, 700); // 4000/1.25=3200 - 2500 slot
+  assert.equal(over.overflow_ms, 463); // 4000/1.35=2963 - 2500 slot
+  assert.equal(fitDecision({ ttsMs: 4000, startMs: 1000, endMs: 3500, nextStartMs: 9000 }).fit, "gap"); // silence gap usable, no overlap
   const spill = fitDecision({ ttsMs: 4000, startMs: 1000, endMs: 3500, locked: false, nextStartMs: 6000 });
   assert.equal(spill.fit, "spill");
   assert.equal(spill.placed_end_ms, 5000);
@@ -116,7 +117,7 @@ test("buildSegments: locked model, drift 0, fit per segment", () => {
 
 test("export blockers + audit JSON shape", () => {
   const part = samplePart();
-  part.voice.files[0].duration = 4.0; // locked 2.5s slot -> overflow
+  part.voice.files[0].duration = 12.0; // locked, exceeds slot+silence gap -> overflow
   const segs = buildSegments(part);
   const blockers = exportBlockers(segs);
   assert.equal(blockers.length, 1);
