@@ -8,6 +8,7 @@ async function api(path,opts={}){const r=await fetch(path,{headers:{"Content-Typ
   const d=await r.json().catch(()=>null);
   if(!r.ok)throw new Error((d&&d.detail)||("Error "+r.status));return d;}
 function needProject(){if(!project){toast("Create or open a project first (Dashboard).");showPage("Dashboard");return false;}return true;}
+function esc(s){const d=document.createElement("div");d.textContent=s;return d.innerHTML;}
 function fmtDur(s){if(!s)return"-";s=Math.round(s);return Math.floor(s/60)+":"+String(s%60).padStart(2,"0");}
 
 // nav
