@@ -91,7 +91,7 @@ def render_final_video(src, dst, *, voice=None, bgm=None, srt=None, width=720, h
     else:
         fc.append("anullsrc=channel_layout=stereo:sample_rate=44100[a]")
     args += ["-filter_complex",";".join(fc),"-map","[v]","-map","[a]",
-             "-t",str(max(0.1,dur)),"-c:v","libx264","-preset","veryfast","-crf","23",
+             "-t",str(max(0.1,dur)),"-c:v","libx264","-preset","ultrafast","-crf","23",
              "-c:a","aac","-b:a","160k","-movflags","+faststart","-progress","pipe:2",dst]
     # stream progress
     try:
