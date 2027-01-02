@@ -9,6 +9,7 @@ import {
   parseTimedScript, stripTimedScript, timedSegmentCues,
   formatScriptTime, parseScriptTime, buildTimedScript,
   createLatestToken, computeFraming, outputSizeForAspect, easyStepStates,
+  detectSceneCuts, snapToSceneCuts, subtitlePreset, fitSegmentRate,
   FRAMING_ASPECTS, FRAMING_MODES,
 } from "./utils.js";
 
@@ -76,6 +77,8 @@ const state = {
   alignAttemptKey: null, // "narrationId:script" last auto/manual attempt
   autoAlignNoTranscriberNoted: false, // 501 note shown once per session
   flip: false,
+  logo: false, // LYNN AI STORIES watermark on export
+  sceneCuts: [], // detected scene-cut times (seconds from segment start)
   // Output framing (aspect / background-blur fill / crop), persisted.
   framing: (() => {
     const fallback = { aspect: "original", fit: "crop", zoom: 1, panX: 0, panY: 0 };
@@ -694,6 +697,42 @@ async function extractFrames() {
   return frames;
 }
 
+/**
+ * Scene-cut scan: sample mean brightness every ~1.5 s on a tiny canvas;
+ * sharp luma jumps mark cuts. Best-effort — failures leave cuts empty and
+ * narration keeps its script timestamps.
+ */
+async function scanSceneCuts() {
+  try {
+    const video = document.createElement("video");
+    video.muted = true; video.playsInline = true; video.preload = "auto";
+    video.src = state.videoUrl;
+    await new Promise((resolve, reject) => {
+      video.onloadedmetadata = resolve; video.onerror = () => reject(new Error("load"));
+    });
+    const canvas = document.createElement("canvas");
+    canvas.width = 48; canvas.height = 48;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    const duration = segmentLength();
+    const step = Math.max(1.5, duration / 60);
+    const samples = [];
+    for (let t = 0; t < duration; t += step) {
+      await seekVideo(video, Math.min(state.segmentStart + t, Math.max(state.segmentStart, state.segmentEnd - 0.05)));
+      ctx.drawImage(video, 0, 0, 48, 48);
+      const data = ctx.getImageData(0, 0, 48, 48).data;
+      let sum = 0, n = 0;
+      for (let i = 0; i < data.length; i += 16) {
+        sum += (0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]) / 255;
+        n++;
+      }
+      samples.push({ at: t, luma: n ? sum / n : 0 });
+    }
+    video.removeAttribute("src"); video.load();
+    state.sceneCuts = detectSceneCuts(samples);
+  } catch { state.sceneCuts = []; }
+  return state.sceneCuts;
+}
+
 async function decodeSegmentAudioChunks() {
   // Whole-file decode + slice. Only for files small enough for phone memory.
   const arrayBuffer = await state.videoFile.arrayBuffer();
@@ -896,6 +935,7 @@ $("generateScriptBtn").addEventListener("click", async () => {
   try {
     showStatus(`${partLabel()} ထဲက ပုံတွေ ထုတ်နေပါတယ်…`, "info", true);
     const frames = await extractFrames();
+    await scanSceneCuts();
 
     let audioChunks = null;
     try {
@@ -1015,6 +1055,11 @@ $("generateScriptBtn").addEventListener("click", async () => {
       script = await callScriptApi({ mode, consent: true, frames, audio: null, segmentSeconds: segmentLength(), speed: currentSpeed() });
     }
 
+    const timedForSnap = parseTimedScript(script);
+    if (timedForSnap && state.sceneCuts.length) {
+      script = buildTimedScript(snapToSceneCuts(timedForSnap, state.sceneCuts));
+      notes.push("စာကြောင်းတွေကို ဇာတ်ဝင်ခန်း အပြောင်းအလဲနဲ့ ညှိထားပါတယ်။");
+    }
     $("scriptText").value = script;
     showStatus(
       `${notes.join(" ")}${notes.length ? " " : ""}စာသား ရပါပြီ။ သေချာ စစ်ပြီး ပြင်ချင်တာ ပြင်ပေးပါ။ အသံကို အလိုအလျောက် မထုတ်ထားပါဘူး။`,
@@ -1335,7 +1380,9 @@ $("generateTtsBtn").addEventListener("click", async () => {
   const voiceName = provider === "edge"
     ? (voice === "Nilar" ? "နီလာ" : "သီဟ")
     : voice;
-  const timedLines = parseTimedScript(text);
+  const parsedTimed = parseTimedScript(text);
+  const timedLines = parsedTimed && state.sceneCuts.length
+    ? snapToSceneCuts(parsedTimed, state.sceneCuts) : parsedTimed;
   // Time-anchored script: group nearby lines into one TTS call each,
   // keeping the group's scene start time so export can place the audio
   // (and its subtitles) on the right scene with silence in between.
@@ -2480,6 +2527,25 @@ $("downloadVideoBtn").addEventListener("click", () => {
   downloadBlob(state.resultBlob, `movie-recap-part-${state.segmentIndex + 1}.${state.resultExt}`);
 });
 
+function drawLogo(ctx, W, H) {
+  const fontSize = clamp(Math.round(Math.min(W, H) * 0.032), 14, 40);
+  ctx.save();
+  ctx.font = `800 ${fontSize}px "Noto Sans Myanmar", sans-serif`;
+  ctx.textAlign = "right"; ctx.textBaseline = "top";
+  const text = "LYNN AI STORIES";
+  const pad = Math.round(W * 0.03);
+  const tw = ctx.measureText(text).width;
+  ctx.fillStyle = "rgba(11,61,46,0.55)";
+  ctx.beginPath();
+  const bw = tw + pad, bh = fontSize * 1.7;
+  if (typeof ctx.roundRect === "function") ctx.roundRect(W - bw - pad / 2, pad / 2, bw, bh, 10);
+  else ctx.rect(W - bw - pad / 2, pad / 2, bw, bh);
+  ctx.fill();
+  ctx.fillStyle = "#f5c542";
+  ctx.fillText(text, W - pad, pad / 2 + fontSize * 0.32);
+  ctx.restore();
+}
+
 async function exportVideo() {
   if (state.exporting) return;
   if (!state.videoFile) { showStatus("အရင်ဆုံး ဗီဒီယို ရွေးပေးပါ။", "error"); return; }
@@ -2674,11 +2740,8 @@ async function exportVideo() {
         const available = Number.isFinite(nextWhen)
           ? Math.max(0.5, nextWhen - when)
           : Infinity;
-        let rate = narrationRate;
         const speechDuration = seg.buffer.duration / narrationRate;
-        if (speechDuration > available) {
-          rate = narrationRate * Math.min(speechDuration / available, 1.6);
-        }
+        const rate = fitSegmentRate(speechDuration, available, narrationRate, 1.6);
         const src = actx.createBufferSource();
         src.buffer = seg.buffer;
         src.playbackRate.value = rate;
@@ -2737,6 +2800,7 @@ async function exportVideo() {
         // framed draw keeps rendering the last frame with full framing.
         drawFramedFrame(ctx, video, W, H, framing, filterCss, flip);
         if (state.blurRect) drawBlurRegion(ctx, W, H, state.blurRect);
+        if (state.logo) drawLogo(ctx, W, H);
         if (burn) {
           const cue = timeline.find((c) => elapsed >= c.start && elapsed < c.end);
           if (cue) drawBurnedSubtitle(ctx, W, H, cue.text, subStyle);
@@ -2903,6 +2967,27 @@ async function waitForEasy(isDone, isFailed, timeoutMs, timeoutMessage) {
   }
 }
 
+function applyEasyOptions() {
+  state.logo = Boolean($("easyLogo")?.checked);
+  const flip = Boolean($("easyFlip")?.checked);
+  if ($("flipToggle")) $("flipToggle").checked = flip;
+  state.flip = flip;
+  $("videoPreview")?.classList.toggle("flipped", flip);
+  if ($("easyBlurSubs")?.checked) {
+    state.blurRect = { x: 0, y: 0.76, w: 1, h: 0.15 }; // bottom subtitle band
+  } else if (state.blurRect && state.blurRect.y === 0.76 && state.blurRect.h === 0.15) {
+    state.blurRect = null;
+  }
+  const preset = subtitlePreset($("easySubPreset")?.value);
+  if ($("fontColorSelect")) $("fontColorSelect").value = preset.color;
+  if ($("fontSizeRange")) $("fontSizeRange").value = String(Math.round(preset.sizeScale * 100));
+  if ($("subtitleBackground")) $("subtitleBackground").checked = preset.background;
+  if ($("subtitleOutline")) $("subtitleOutline").checked = preset.outline;
+}
+["easyBlurSubs", "easyLogo", "easyFlip", "easySubPreset"].forEach((id) => {
+  $(id)?.addEventListener("change", applyEasyOptions);
+});
+
 $("easyGenerateBtn").addEventListener("click", async () => {
   if (state.easyBusy) return;
   if (!state.videoFile) {
@@ -2996,7 +3081,8 @@ $("easyGenerateBtn").addEventListener("click", async () => {
     }
     $("trimStart").value = "0";
     $("trimEnd").value = String(segmentLength());
-    $("videoSpeedSync").checked = false; // full-duration output by default
+    $("videoSpeedSync").checked = true; // previous style: video follows voice
+    applyEasyOptions();
     $("burnSubtitles").checked = true;
     refreshTrimLabels();
     updateSubtitlePreview();
@@ -3382,6 +3468,10 @@ $("restartBtn").addEventListener("click", () => {
   $("aiThumbnailRegenBtn").hidden = true;
   $("flipToggle").checked = false;
   applyFlipPreview();
+  ["easyBlurSubs", "easyLogo", "easyFlip"].forEach((id) => { if ($(id)) $(id).checked = false; });
+  if ($("easySubPreset")) $("easySubPreset").value = "plain";
+  state.logo = false;
+  state.sceneCuts = [];
   $("speedRange").value = "1.3";
   $("trimStart").value = "0";
   goToStep(1);

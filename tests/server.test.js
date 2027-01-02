@@ -572,12 +572,12 @@ test("script handler labels frames with timestamps and asks for chronological na
 });
 
 
-test("scriptLengthGuide targets full-duration narration", () => {
+test("scriptLengthGuide targets moderate full-segment narration", () => {
   const g = scriptLengthGuide(60, 1.3);
-  assert.ok(g.target >= 540 && g.target <= 600);
-  assert.ok(g.lines >= 10 && g.lines <= 14);
+  assert.ok(g.target >= 440 && g.target <= 520);
+  assert.ok(g.lines >= 9 && g.lines <= 13);
   assert.equal(g.lastTs, "0:54");
-  assert.ok(scriptLengthGuide(120, 1.3).target > 1000);
+  assert.ok(scriptLengthGuide(120, 1.3).target > 900);
 });
 
 test("isMostlyMyanmar rejects other scripts", () => {

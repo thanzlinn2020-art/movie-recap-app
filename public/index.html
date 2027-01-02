@@ -69,13 +69,26 @@
       <option value="edge:Thiha" selected>သီဟ — အမျိုးသား အသံ (အခမဲ့)</option>
       <option value="edge:Nilar">နီလာ — အမျိုးသမီး အသံ (အခမဲ့)</option>
     </select>
-    <p class="info">ပုံစံ — ဇာတ်လမ်းအကျဉ်းချုပ် · အသံ 1.30× · video မူရင်းအမြန်နှုန်း (အချိန်အပြည့်) · မြန်မာစာတန်းထိုး ထည့်ရိုက်ပါမယ်</p>
+    <p class="info">ပုံစံ — ဇာတ်လမ်းအကျဉ်းချုပ် · အသံနဲ့ video အမြန်နှုန်း 1.30× · မြန်မာစာတန်းထိုး ထည့်ရိုက်ပါမယ်</p>
+
+    <fieldset class="easy-options">
+      <legend>၄။ ထပ်ရွေးချယ်စရာများ</legend>
+      <label class="check-row"><input type="checkbox" id="easyBlurSubs"><span>မူရင်းစာတန်းထိုး ဝါးမယ် (အောက်ခြေ)</span></label>
+      <label class="check-row"><input type="checkbox" id="easyLogo"><span>Logo ထည့်မယ် (LYNN AI STORIES)</span></label>
+      <label class="check-row"><input type="checkbox" id="easyFlip"><span>Video လှန်မယ် (ဘယ်ညာ ပြောင်းပြန်)</span></label>
+      <label class="field-label" for="easySubPreset">စာတန်းထိုး ပုံစံ</label>
+      <select id="easySubPreset">
+        <option value="plain" selected>ရိုးရိုး (အဖြူ)</option>
+        <option value="yellow">အဝါ</option>
+        <option value="bigwhite">အဖြူကြီး (နောက်ခံပါ)</option>
+      </select>
+    </fieldset>
 
     <div class="notice">
       <p>ရွေးထားတဲ့ အပိုင်းရဲ့ ပုံအနည်းငယ်နဲ့ အသံကို စာသားထုတ်ဖို့ Groq / AssemblyAI / Gemini AI ဆီ၊ စာသားကို အသံထုတ်ဖို့ Microsoft Edge ဆီ ပို့ပါမယ်။ မူရင်းဗီဒီယိုအပြည့်အစုံကို မပို့ပါဘူး။</p>
       <label class="check-row">
         <input type="checkbox" id="easyConsent">
-        <span>၄။ နားလည်ပါတယ်၊ AI သုံးခွင့် ပြုပါတယ်</span>
+        <span>၅။ နားလည်ပါတယ်၊ AI သုံးခွင့် ပြုပါတယ်</span>
       </label>
     </div>
 
@@ -372,7 +385,7 @@
     <label class="field-label" for="narrationVolume">ဇာတ်လမ်းပြောအသံ အတိုးအကျယ် <span id="narrationVolumeVal" class="info"></span></label>
     <input id="narrationVolume" type="range" min="0" max="100" step="1" value="100">
     <label class="check-row">
-      <input type="checkbox" id="videoSpeedSync">
+      <input type="checkbox" id="videoSpeedSync" checked>
       <span>ဗီဒီယို အမြန်နှုန်းကို အသံအမြန်နှုန်းနဲ့ တူအောင် ထားမယ် (အသံမြန်ရင် ဗီဒီယိုလည်း မြန်၊ အသံနှေးရင် ဗီဒီယိုလည်း နှေးပြီး ဇာတ်ဝင်ခန်းနဲ့ ကိုက်နေပါမယ်)</span>
     </label>
 
