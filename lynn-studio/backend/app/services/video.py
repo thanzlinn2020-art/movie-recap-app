@@ -59,7 +59,7 @@ def _esc_filter_path(p):  # escape for ffmpeg subtitles filter
 
 def render_final_video(src, dst, *, voice=None, bgm=None, srt=None, width=720, height=1280,
                        fps=30, trim_start=0, trim_end=None, orig_vol=0.10, voice_vol=1.0,
-                       bgm_vol=0.15, sub_size=28, sub_pos="bottom", sub_bg=0.0,
+                       bgm_vol=0.15, sub_size=14, sub_pos="bottom", sub_bg=0.0,
                        progress_cb=None, proc_holder=None):
     """Render H.264+AAC MP4 with burned subtitles and mixed audio."""
     info = probe_video(src); dur = info["duration"]
@@ -75,7 +75,7 @@ def render_final_video(src, dst, *, voice=None, bgm=None, srt=None, width=720, h
     if srt and os.path.exists(srt):
         align = {"bottom":2,"middle":5,"top":8}.get(sub_pos,2)
         style = (f"FontName=Noto Sans Myanmar,FontSize={sub_size},PrimaryColour=&HFFFFFF,"
-                 f"OutlineColour=&H000000,Outline=2,Shadow=1,Alignment={align},"
+                 f"OutlineColour=&H000000,Outline=1.5,Shadow=0,Alignment={align},MarginL=12,MarginR=12,MarginV=36,"
                  f"BackColour=&H{int(sub_bg*255):02X}000000,BorderStyle={3 if sub_bg>0 else 1}")
         vf += f",subtitles='{_esc_filter_path(os.path.abspath(srt))}':force_style='{style}'"
     fc = [f"[0:v]{vf}[v]"]

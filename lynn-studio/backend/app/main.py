@@ -116,7 +116,7 @@ def create_project(body: ProjectIn):
     p = {"id":pid,"name":(body.name or "Untitled Project")[:120],"status":"Draft",
          "created_at":now(),"updated_at":now(),"video_file":None,"video_info":None,
          "transcript":[],"script":"","voice_file":None,"voice_settings":{"voice":"Thiha","speed":1.3,"volume":100},
-         "subtitles":[],"subtitle_style":{"size":28,"position":"bottom","bg_opacity":0},
+         "subtitles":[],"subtitle_style":{"size":14,"position":"bottom","bg_opacity":0},
          "audio_settings":{"original_on":True,"original_volume":10,"voice_volume":100,"bgm_on":False,"bgm_volume":15},
          "bgm_file":None,"export_file":None,
          "export_settings":{"resolution":"720p","aspect":"9:16","fps":30,"trim_start":0,"trim_end":None}}
@@ -271,12 +271,29 @@ def voiceover(pid: str, body: VoiceIn):
 def srt_time(s):
     s = max(0.0, s); h = int(s//3600); m = int(s%3600//60); sec = s%60
     return f"{h:02d}:{m:02d}:{sec:06.3f}".replace(".", ",")
+def _wrap_sub(text, width=24):
+    words, lines, cur = text.split(), [], ""
+    for w in words:
+        if cur and len(cur) + 1 + len(w) > width:
+            lines.append(cur); cur = w
+        else:
+            cur = (cur + " " + w).strip()
+    if cur: lines.append(cur)
+    return "\n".join(lines[:2]) if lines else text
 def build_srt(cues):
-    return "\n\n".join(f"{i+1}\n{srt_time(c['start'])} --> {srt_time(c['end'])}\n{c['text']}"
+    return "\n\n".join(f"{i+1}\n{srt_time(c['start'])} --> {srt_time(c['end'])}\n{_wrap_sub(c['text'])}"
                         for i, c in enumerate(cues)) + "\n"
 
 def build_subtitle_cues(lines, total):
     """Proportional cues: each line gets time by its length."""
+    split = []
+    for l in lines:
+        while len(l) > 48:
+            cut = l.rfind(" ", 0, 48)
+            if cut < 20: cut = 48
+            split.append(l[:cut].strip()); l = l[cut:].strip()
+        if l: split.append(l)
+    lines = split
     weights = [max(4, len(l)) for l in lines]; tw = sum(weights); t = 0.0; cues = []
     for l, w in zip(lines, weights):
         d = total * w / tw; cues.append({"start":round(t,3),"end":round(t+d,3),"text":l}); t += d
@@ -354,7 +371,7 @@ def render(pid: str, body: RenderIn):
             orig_vol=max(0,min(100,body.original_volume))/100,
             voice_vol=max(0,min(100,body.voice_volume))/100,
             bgm_vol=max(0,min(100,body.bgm_volume))/100,
-            sub_size=int(style.get("size",28)), sub_pos=style.get("position","bottom"),
+            sub_size=min(16,int(style.get("size",14))), sub_pos=style.get("position","bottom"),
             sub_bg=float(style.get("bg_opacity",0)),
             progress_cb=lambda pct: job.update(progress=pct, message=f"Rendering {pct}%"),
             proc_holder=job["_proc"])
