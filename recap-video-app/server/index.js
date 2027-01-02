@@ -9,7 +9,7 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { parseScript, buildSrt, toPhonetic } from "./lib/text.js";
 import {
-  probe, probeDuration, extractFrames, extractAudio,
+  probe, probeDuration, extractFrames, extractAudio, trimSilence,
   buildRenderFilter, buildRenderArgs, outputSize, run,
 } from "./lib/ffmpeg.js";
 import {
@@ -540,17 +540,19 @@ app.post("/api/projects/:id/voice", async (req, res) => {
       // still overflows its window, retry once at max rate before giving up.
       const line = part.lines[i];
       const slotMs = Math.max(400, ((line.end ?? (part.lines[i + 1]?.time ?? line.time + 4)) - line.time) * 1000);
-      const estMs = Math.max(600, (line.text || "").length / 8 * 1000);
+      const estMs = Math.max(700, (line.text || "").length / 5 * 1000); // Edge TTS is slower on short lines
       let lineSpeed = speed;
       if (estMs > slotMs) lineSpeed = Math.min(1.5, Math.max(speed, speed * estMs / slotMs));
       const file = path.join(dir, `line-${i}.mp3`);
       let mp3 = await synthesizeEdgeTts({ text: toPhonetic(line.text), voice, speed: lineSpeed });
       await fsp.writeFile(file, mp3);
+      await trimSilence(file);
       let dur = await probeDuration(file);
       const windowMs = Math.max(slotMs, ((part.lines[i + 1]?.time ?? part.duration) - line.time) * 1000);
       if (dur * 1000 > windowMs * 1.35 && lineSpeed < 1.5) {
         mp3 = await synthesizeEdgeTts({ text: toPhonetic(line.text), voice, speed: 1.5 });
         await fsp.writeFile(file, mp3);
+        await trimSilence(file);
         dur = await probeDuration(file);
         lineSpeed = 1.5;
       }

@@ -57,6 +57,19 @@ export async function probeDuration(file) {
   } catch { return 0; }
 }
 
+/** Trim leading/trailing silence from a TTS clip in place (Edge TTS pads
+ *  short lines; padding must not count against the locked slot). */
+export async function trimSilence(file) {
+  const tmp = file + ".trim.mp3";
+  try {
+    await run("ffmpeg", ["-y", "-i", file,
+      "-af", "silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.05,areverse,silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.05,areverse",
+      "-codec:a", "libmp3lame", "-q:a", "4", tmp], { timeoutMs: 30000 });
+    const { rename } = await import("node:fs/promises");
+    await rename(tmp, file);
+  } catch { /* keep original clip */ }
+}
+
 /** Extract up to `count` JPEG frames evenly across [start, start+duration]. */
 export async function extractFrames(file, start, duration, count, outPattern) {
   const frames = [];
