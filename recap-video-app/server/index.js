@@ -14,11 +14,15 @@ import {
 } from "./lib/ffmpeg.js";
 import { generateScript, getGeminiKeys } from "./lib/gemini.js";
 import { synthesizeEdgeTts, EDGE_VOICES } from "./lib/edge-tts.js";
+import {
+  splitParts, emptyPart, ensureParts, getPart, syncTop, publicParts,
+  clampPartLength, partStatus, DEFAULT_SETTINGS,
+} from "./lib/parts.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, "..");
 const DATA_DIR = process.env.DATA_DIR || path.join(ROOT, "data", "projects");
-const MAX_UPLOAD = 120 * 1024 * 1024;
+const MAX_UPLOAD = 300 * 1024 * 1024;
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
 const app = express();
@@ -43,10 +47,13 @@ async function saveProject(project) {
   );
   return project;
 }
-const publicProject = (p) => p; // no secrets are ever stored on a project
+const publicProject = (p) => publicParts(p); // no secrets stored; parts get status badges
+// Resolve the part an endpoint acts on (body.part / query.part / activePart).
+const reqPart = (p, req) => getPart(p, req.body?.part ?? req.query?.part);
+const partDir = (p, part) => path.join(projectDir(p.id), part.dir || "");
 
 // ---------- render queue: one job at a time (Render free memory) ----------
-const renderJobs = new Map(); // id -> {status, progress, error}
+const renderJobs = new Map(); // "id:part" -> {status, progress, error}
 let renderChain = Promise.resolve();
 function enqueueRender(id, fn) {
   renderJobs.set(id, { status: "queued", progress: 0, error: null });
@@ -80,8 +87,11 @@ app.get("/api/projects", async (req, res) => {
     const p = await loadProject(id);
     if (p) projects.push({
       id: p.id, name: p.name, createdAt: p.createdAt, updatedAt: p.updatedAt,
-      duration: p.segment?.duration, hasScript: Boolean(p.lines?.length),
-      hasVoice: Boolean(p.voice?.files?.length), hasOutput: Boolean(p.output),
+      duration: p.source?.duration, partCount: (ensureParts(p), p.parts.length),
+      partsDone: p.parts.filter((x) => partStatus(x) === "done").length,
+      hasScript: p.parts.some((x) => x.lines?.length),
+      hasVoice: p.parts.some((x) => x.voice?.files?.length),
+      hasOutput: p.parts.some((x) => x.output),
     });
   }
   projects.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
@@ -116,22 +126,26 @@ app.post("/api/projects", upload.single("video"), async (req, res) => {
     return err(res, 400, "ဒီ video file ကို ဖတ်လို့ မရပါဘူး။ MP4 file နဲ့ ထပ်စမ်းကြည့်ပါ။");
   }
   if (!info.width) return err(res, 400, "ဒီ file မှာ video မပါပါဘူး။");
+  const split = req.body.split !== "false";
+  const partLength = clampPartLength(req.body.partLength);
+  const ranges = split
+    ? splitParts(info.duration, partLength)
+    : [{ n: 1, start, duration: Math.min(duration, Math.max(5, info.duration - start || duration)) }];
   const project = {
     id,
     name: String(req.body.name || req.file.originalname || "Recap project").slice(0, 120),
     createdAt: new Date().toISOString(),
     sourceFile: path.basename(req.file.path),
     source: info,
-    segment: { start, duration: Math.min(duration, Math.max(5, info.duration - start || duration)) },
+    partLength, activePart: 1,
+    parts: ranges.map((r) => emptyPart(r)),
+    segment: { start: ranges[0].start, duration: ranges[0].duration },
     rights: ["own", "licensed", "public-domain", "permission", "unknown"].includes(req.body.rights)
       ? req.body.rights : "unknown",
     mode: req.body.mode === "translate" ? "translate" : "recap",
     hook: "", titles: [], captions: [], rightsNote: "", lines: [],
     voice: null, musicFile: null, output: null,
-    settings: {
-      aspect: "9:16", flip: false, filter: "none", blurBand: "none", blurSize: 18,
-      originalVolume: 0.15, musicVolume: 0.12,
-    },
+    settings: { ...DEFAULT_SETTINGS },
   };
   await saveProject(project);
   res.json({ project: publicProject(project) });
@@ -140,30 +154,32 @@ app.post("/api/projects", upload.single("video"), async (req, res) => {
 app.get("/api/projects/:id", async (req, res) => {
   const p = await loadProject(req.params.id);
   if (!p) return err(res, 404, "Project မတွေ့ပါဘူး။");
-  res.json({ project: publicProject(p), render: renderJobs.get(p.id) || null });
+  ensureParts(p); res.json({ project: publicProject(p), render: renderJobs.get(`${p.id}:${p.activePart}`) || null });
 });
 
 app.patch("/api/projects/:id", async (req, res) => {
   const p = await loadProject(req.params.id);
   if (!p) return err(res, 404, "Project မတွေ့ပါဘူး။");
   const b = req.body || {};
+  ensureParts(p);
+  if (b.activePart) p.activePart = getPart(p, b.activePart).n;
+  const part = reqPart(p, req);
   if (Array.isArray(b.lines)) {
-    p.lines = b.lines
+    part.lines = b.lines
       .filter((l) => l && typeof l.text === "string" && l.text.trim())
       .map((l) => ({ time: Math.max(0, Number(l.time) || 0), text: l.text.trim() }))
       .sort((a, c) => a.time - c.time)
       .slice(0, 120);
   }
   if (b.segment) {
-    p.segment = {
-      start: Math.max(0, Number(b.segment.start) || 0),
-      duration: Math.min(180, Math.max(5, Number(b.segment.duration) || 70)),
-    };
+    part.start = Math.max(0, Number(b.segment.start) || 0);
+    part.duration = Math.min(180, Math.max(5, Number(b.segment.duration) || 70));
   }
-  if (b.settings && typeof b.settings === "object") p.settings = { ...p.settings, ...b.settings };
+  if (b.settings && typeof b.settings === "object") part.settings = { ...part.settings, ...b.settings };
   if (typeof b.name === "string") p.name = b.name.slice(0, 120);
   if (b.mode === "translate" || b.mode === "recap") p.mode = b.mode;
   if (typeof b.rights === "string") p.rights = b.rights;
+  syncTop(p);
   await saveProject(p);
   res.json({ project: publicProject(p) });
 });
@@ -174,6 +190,35 @@ app.delete("/api/projects/:id", async (req, res) => {
   res.json({ ok: true });
 });
 
+// ---------- parts ----------
+// Re-split into parts of a chosen length, preserving work whose start matches.
+app.post("/api/projects/:id/parts", async (req, res) => {
+  const p = await loadProject(req.params.id);
+  if (!p) return err(res, 404, "Project မတွေ့ပါဘူး။");
+  ensureParts(p);
+  const partLength = clampPartLength(req.body?.partLength);
+  const old = p.parts;
+  p.partLength = partLength;
+  p.parts = splitParts(p.source.duration, partLength).map((r) => {
+    const prev = old.find((x) => Math.abs(x.start - r.start) < 0.5 && Math.abs(x.duration - r.duration) < 0.5);
+    return prev ? { ...prev, n: r.n, dir: prev.dir || `parts/${r.n}` } : emptyPart(r, old[0]?.settings);
+  });
+  p.activePart = Math.min(p.activePart || 1, p.parts.length);
+  syncTop(p);
+  await saveProject(p);
+  res.json({ project: publicProject(p) });
+});
+
+app.post("/api/projects/:id/parts/:n/select", async (req, res) => {
+  const p = await loadProject(req.params.id);
+  if (!p) return err(res, 404, "Project မတွေ့ပါဘူး။");
+  ensureParts(p);
+  p.activePart = getPart(p, req.params.n).n;
+  syncTop(p);
+  await saveProject(p);
+  res.json({ project: publicProject(p), render: renderJobs.get(`${p.id}:${p.activePart}`) || null });
+});
+
 // ---------- script ----------
 app.post("/api/projects/:id/script/generate", async (req, res) => {
   const p = await loadProject(req.params.id);
@@ -182,9 +227,11 @@ app.post("/api/projects/:id/script/generate", async (req, res) => {
   if (!getGeminiKeys().length) {
     return err(res, 500, "ဆာဗာမှာ GEMINI_API_KEY မထည့်ရသေးပါဘူး။ Render Environment မှာ ထည့်ပြီး ပြန် Deploy လုပ်ပါ။ ဒါမှမဟုတ် script ကို ကိုယ်တိုင် ကူးထည့်လို့လည်း ရပါတယ်။");
   }
+  ensureParts(p);
+  const part = reqPart(p, req);
   const dir = projectDir(p.id);
   const source = path.join(dir, p.sourceFile);
-  const { start, duration } = p.segment;
+  const { start, duration } = part;
   try {
     const frameFiles = await extractFrames(source, start, duration, 16, path.join(dir, "frame-%d.jpg"));
     const frames = [];
@@ -204,9 +251,11 @@ app.post("/api/projects/:id/script/generate", async (req, res) => {
     if (!frames.length && !audioBase64) return err(res, 400, "Video ကနေ ပုံ/အသံ ထုတ်လို့ မရပါဘူး။");
     const result = await generateScript({
       frames, audioBase64, mode: p.mode, duration, rights: p.rights,
+      partNumber: part.n, partCount: p.parts.length,
     });
-    Object.assign(p, result);
-    p.voice = null; // script changed; old voice no longer matches
+    Object.assign(part, result);
+    part.voice = null; // script changed; old voice no longer matches
+    p.activePart = part.n; syncTop(p);
     await saveProject(p);
     res.json({ project: publicProject(p) });
   } catch (e) {
@@ -219,11 +268,14 @@ app.post("/api/projects/:id/script/generate", async (req, res) => {
 app.post("/api/projects/:id/script/manual", async (req, res) => {
   const p = await loadProject(req.params.id);
   if (!p) return err(res, 404, "Project မတွေ့ပါဘူး။");
-  const lines = parseScript(req.body?.text, { maxTime: p.segment.duration });
+  ensureParts(p);
+  const part = reqPart(p, req);
+  const lines = parseScript(req.body?.text, { maxTime: part.duration });
   if (!lines.length) return err(res, 400, "Script စာသား ထည့်ပေးပါ။ ဥပမာ [0:00] စာကြောင်း");
-  p.lines = lines;
-  p.hook = lines[0].text;
-  p.voice = null;
+  part.lines = lines;
+  part.hook = lines[0].text;
+  part.voice = null;
+  p.activePart = part.n; syncTop(p);
   await saveProject(p);
   res.json({ project: publicProject(p) });
 });
@@ -232,27 +284,30 @@ app.post("/api/projects/:id/script/manual", async (req, res) => {
 app.post("/api/projects/:id/voice", async (req, res) => {
   const p = await loadProject(req.params.id);
   if (!p) return err(res, 404, "Project မတွေ့ပါဘူး။");
-  if (!p.lines?.length) return err(res, 400, "အသံထုတ်ဖို့ script အရင် ရှိရပါမယ်။");
+  ensureParts(p);
+  const part = reqPart(p, req);
+  if (!part.lines?.length) return err(res, 400, "အသံထုတ်ဖို့ script အရင် ရှိရပါမယ်။");
   const voice = Object.hasOwn(EDGE_VOICES, req.body?.voice) ? req.body.voice : "Thiha";
   const speed = Math.min(1.5, Math.max(0.8, Number(req.body?.speed) || 1));
-  const dir = path.join(projectDir(p.id), "voice");
+  const dir = path.join(partDir(p, part), "voice");
   await fsp.rm(dir, { recursive: true, force: true });
   await fsp.mkdir(dir, { recursive: true });
   const files = [];
   try {
-    for (let i = 0; i < p.lines.length; i++) {
+    for (let i = 0; i < part.lines.length; i++) {
       const mp3 = await synthesizeEdgeTts({
-        text: toPhonetic(p.lines[i].text), voice, speed,
+        text: toPhonetic(part.lines[i].text), voice, speed,
       });
       const file = path.join(dir, `line-${i}.mp3`);
       await fsp.writeFile(file, mp3);
-      files.push({ file: `voice/line-${i}.mp3`, duration: await probeDuration(file) });
+      files.push({ file: `${part.dir ? part.dir + "/" : ""}voice/line-${i}.mp3`, duration: await probeDuration(file) });
     }
   } catch (e) {
     console.error("Edge TTS failed", e.message);
     return err(res, 502, "အသံထုတ်တဲ့ ဝန်ဆောင်မှုက အခုအချိန်မှာ မရနိုင်သေးပါဘူး။ ခဏနေမှ ထပ်စမ်းကြည့်ပါ။");
   }
-  p.voice = { name: voice, speed, files };
+  part.voice = { name: voice, speed, files };
+  p.activePart = part.n; syncTop(p);
   await saveProject(p);
   res.json({ project: publicProject(p) });
 });
@@ -264,7 +319,10 @@ app.post("/api/projects/:id/music", (req, res, next) => {
 }, upload.single("music"), async (req, res) => {
   const p = await loadProject(req.params.id);
   if (!p || !req.file) return err(res, 400, "Music file ရွေးပေးပါ။");
-  p.musicFile = path.basename(req.file.path);
+  ensureParts(p);
+  const part = getPart(p, req.query?.part);
+  part.musicFile = path.basename(req.file.path);
+  p.activePart = part.n; syncTop(p);
   await saveProject(p);
   res.json({ project: publicProject(p) });
 });
@@ -273,15 +331,21 @@ app.post("/api/projects/:id/music", (req, res, next) => {
 app.post("/api/projects/:id/render", async (req, res) => {
   const p = await loadProject(req.params.id);
   if (!p) return err(res, 404, "Project မတွေ့ပါဘူး။");
-  if (req.body?.settings) p.settings = { ...p.settings, ...req.body.settings };
+  ensureParts(p);
+  const part = reqPart(p, req);
+  if (req.body?.settings) part.settings = { ...part.settings, ...req.body.settings };
+  p.activePart = part.n; syncTop(p);
   await saveProject(p);
-  const s = p.settings;
-  const { start, duration } = p.segment;
+  const s = part.settings;
+  const { start, duration } = part;
   const dir = projectDir(p.id);
-  const voiceFiles = (p.voice?.files || []).map((f) => path.join(dir, f.file));
-  const voiceTimes = voiceFiles.length ? p.lines.slice(0, voiceFiles.length).map((l) => l.time) : [];
-  enqueueRender(p.id, async (onProgress) => {
-    const out = path.join(dir, "output.mp4");
+  const outDir = partDir(p, part);
+  await fsp.mkdir(outDir, { recursive: true });
+  const voiceFiles = (part.voice?.files || []).map((f) => path.join(dir, f.file));
+  const voiceTimes = voiceFiles.length ? part.lines.slice(0, voiceFiles.length).map((l) => l.time) : [];
+  const jobKey = `${p.id}:${part.n}`;
+  enqueueRender(jobKey, async (onProgress) => {
+    const out = path.join(outDir, "output.mp4");
     const filterComplex = buildRenderFilter({
       start: 0, duration, aspect: s.aspect, flip: Boolean(s.flip),
       filter: s.filter, blurBand: s.blurBand, blurSize: Number(s.blurSize) || 18,
@@ -289,13 +353,13 @@ app.post("/api/projects/:id/render", async (req, res) => {
       hasAudio: p.source.hasAudio,
       originalVolume: Math.min(1, Math.max(0, Number(s.originalVolume ?? 0.15))),
       voiceTimes,
-      hasMusic: Boolean(p.musicFile),
+      hasMusic: Boolean(part.musicFile),
       musicVolume: Math.min(1, Math.max(0, Number(s.musicVolume ?? 0.12))),
     });
     const args = buildRenderArgs({
       source: path.join(dir, p.sourceFile), start,
       voiceFiles,
-      musicFile: p.musicFile ? path.join(dir, p.musicFile) : null,
+      musicFile: part.musicFile ? path.join(dir, part.musicFile) : null,
       out, duration, filterComplex,
     });
     await run("ffmpeg", args, {
@@ -311,51 +375,66 @@ app.post("/api/projects/:id/render", async (req, res) => {
     });
     const fresh = await loadProject(p.id);
     if (fresh) {
-      fresh.output = { file: "output.mp4", duration: await probeDuration(out), at: new Date().toISOString() };
+      ensureParts(fresh);
+      const fp = getPart(fresh, part.n);
+      fp.output = {
+        file: `${fp.dir ? fp.dir + "/" : ""}output.mp4`,
+        duration: await probeDuration(out), at: new Date().toISOString(),
+      };
+      syncTop(fresh);
       await saveProject(fresh);
     }
   });
-  res.json({ render: renderJobs.get(p.id) });
+  res.json({ render: renderJobs.get(jobKey) });
 });
 
 app.get("/api/projects/:id/render/status", async (req, res) => {
   const p = await loadProject(req.params.id);
   if (!p) return err(res, 404, "Project မတွေ့ပါဘူး။");
-  res.json({ render: renderJobs.get(p.id) || null, output: p.output });
+  ensureParts(p);
+  const part = getPart(p, req.query?.part);
+  res.json({ render: renderJobs.get(`${p.id}:${part.n}`) || null, output: part.output, part: part.n });
 });
 
 // ---------- files ----------
 app.get("/api/projects/:id/files/:kind", async (req, res) => {
   const p = await loadProject(req.params.id);
   if (!p) return err(res, 404, "Project မတွေ့ပါဘူး။");
+  ensureParts(p);
+  const part = getPart(p, req.query?.part);
   const dir = projectDir(p.id);
   const { kind } = req.params;
   if (kind === "srt") {
     res.setHeader("Content-Type", "text/plain; charset=utf-8");
-    res.setHeader("Content-Disposition", 'attachment; filename="lynn-recap-subtitles.srt"');
-    return res.send(buildSrt(p.lines || [], p.segment.duration));
+    res.setHeader("Content-Disposition", `attachment; filename="recap-part-${part.n}.srt"`);
+    return res.send(buildSrt(part.lines || [], part.duration));
   }
-  const map = { source: p.sourceFile, output: "output.mp4", music: p.musicFile };
+  const map = {
+    source: p.sourceFile,
+    output: part.output?.file || `${part.dir ? part.dir + "/" : ""}output.mp4`,
+    music: part.musicFile,
+  };
   const file = map[kind];
   if (!file) return err(res, 404, "File မတွေ့ပါဘူး။");
   const full = path.join(dir, file);
   if (!fs.existsSync(full)) return err(res, 404, "File မတွေ့ပါဘူး။");
-  if (kind === "output") res.setHeader("Content-Disposition", 'attachment; filename="lynn-recap.mp4"');
+  if (kind === "output") res.setHeader("Content-Disposition", `attachment; filename="recap-part-${part.n}.mp4"`);
   res.sendFile(full);
 });
 
 app.get("/api/projects/:id/voice/:index", async (req, res) => {
   const p = await loadProject(req.params.id);
-  const entry = p?.voice?.files?.[Number(req.params.index)];
+  if (p) ensureParts(p);
+  const entry = p ? getPart(p, req.query?.part)?.voice?.files?.[Number(req.params.index)] : null;
   if (!entry) return err(res, 404, "အသံ file မတွေ့ပါဘူး။");
   res.sendFile(path.join(projectDir(p.id), entry.file));
 });
 
-// Upload errors (incl. 120MB cap) in Burmese.
+// Upload errors (incl. 300MB cap) in Burmese.
 // eslint-disable-next-line no-unused-vars
 app.use((e, req, res, next) => {
   if (e?.code === "LIMIT_FILE_SIZE") {
-    return err(res, 413, "File ကြီးလွန်းပါတယ်။ 120MB အောက် video နဲ့ ထပ်စမ်းကြည့်ပါ။");
+    return err(res, 413, "File ကြီးလွန်းပါတယ်။ 300MB အောက် video နဲ့ ထပ်စမ်းကြည့်ပါ။");
   }
   console.error(e);
   return err(res, 500, "ဆာဗာ အမှားတစ်ခု ဖြစ်သွားပါတယ်။ ထပ်စမ်းကြည့်ပါ။");

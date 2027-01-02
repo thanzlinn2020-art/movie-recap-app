@@ -5,14 +5,21 @@ type Settings = {
   aspect: string; flip: boolean; filter: string; blurBand: string;
   blurSize: number; originalVolume: number; musicVolume: number;
 };
+type Part = {
+  n: number; start: number; duration: number; status: string;
+  hook: string; titles: string[]; captions: string[]; rightsNote: string; lines: Line[];
+  voice: { name: string; speed: number; files: { duration: number }[] } | null;
+  musicFile: string | null; output: { duration: number } | null; settings: Settings;
+};
 type Project = {
   id: string; name: string; source: { duration: number; width: number; height: number; hasAudio: boolean };
   segment: { start: number; duration: number }; rights: string; mode: string;
   hook: string; titles: string[]; captions: string[]; rightsNote: string; lines: Line[];
   voice: { name: string; speed: number; files: { duration: number }[] } | null;
   musicFile: string | null; output: { duration: number } | null; settings: Settings;
+  parts: Part[]; activePart: number; partLength: number;
 };
-type ProjectSummary = { id: string; name: string; updatedAt: string; hasOutput: boolean };
+type ProjectSummary = { id: string; name: string; updatedAt: string; hasOutput: boolean; partCount?: number; partsDone?: number };
 
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
@@ -26,6 +33,11 @@ const jsonInit = (method: string, body: unknown): RequestInit => ({
 const stamp = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
 const STEPS = ["၁။ Video", "၂။ Script", "၃။ အသံ", "၄။ ထုတ်မယ်"];
+const PART_LENGTHS = [60, 70, 90, 120];
+const STATUS_LABEL: Record<string, string> = {
+  none: "မလုပ်ရသေး", script: "Script ရပြီး", voice: "အသံရပြီး", done: "Video ပြီးပြီး",
+};
+const myNum = (n: number) => String(n).replace(/\d/g, (d) => "၀၁၂၃၄၅၆၇၈၉"[Number(d)]);
 
 export default function App() {
   const [step, setStep] = useState(0);
@@ -43,6 +55,9 @@ export default function App() {
   const [rights, setRights] = useState("unknown");
   const [mode, setMode] = useState("recap");
   const [consent, setConsent] = useState(false);
+  const [partLength, setPartLength] = useState(70);
+  const [split, setSplit] = useState(true);
+  const [sourceDuration, setSourceDuration] = useState(0);
 
   // Step 2
   const [manual, setManual] = useState("");
@@ -61,6 +76,35 @@ export default function App() {
   }, []);
   useEffect(() => { loadProjects(); }, [loadProjects]);
 
+  const activePart = project?.parts?.find((x) => x.n === project.activePart) || project?.parts?.[0] || null;
+  const partCount = project?.parts?.length || 1;
+
+  const applyProject = (proj: Project) => {
+    setProject(proj);
+    const part = proj.parts?.find((x) => x.n === proj.activePart) || proj.parts?.[0];
+    if (part) { setStart(part.start); setDuration(part.duration); }
+    if (proj.partLength) setPartLength(proj.partLength);
+  };
+
+  const selectPart = (n: number, goStep?: number) => run(`အပိုင်း ${myNum(n)} ဖွင့်နေပါတယ်…`, async () => {
+    if (!project) return;
+    const d = await api<{ project: Project }>(
+      `/api/projects/${project.id}/parts/${n}/select`, jsonInit("POST", {}));
+    applyProject(d.project);
+    setRender(null);
+    setNotice(`အပိုင်း ${myNum(n)} / ${myNum(d.project.parts.length)} — ${stamp(d.project.segment.start)}–${stamp(d.project.segment.start + d.project.segment.duration)}`);
+    if (goStep !== undefined) setStep(goStep);
+  });
+
+  const resplit = (len: number) => run("အပိုင်းတွေ ပြန်ခွဲနေပါတယ်…", async () => {
+    setPartLength(len);
+    if (!project) return;
+    const d = await api<{ project: Project }>(
+      `/api/projects/${project.id}/parts`, jsonInit("POST", { partLength: len }));
+    applyProject(d.project);
+    setNotice(`အပိုင်း ${myNum(d.project.parts.length)} ပိုင်း ခွဲပြီးပါပြီ။`);
+  });
+
   const run = async (label: string, fn: () => Promise<void>) => {
     setBusy(label); setError(""); setNotice("");
     try { await fn(); } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
@@ -69,93 +113,99 @@ export default function App() {
 
   const createProject = () => run("Video တင်နေပါတယ်…", async () => {
     if (!videoFile) throw new Error("Video file အရင် ရွေးပေးပါ။");
-    if (videoFile.size > 120 * 1024 * 1024) throw new Error("File ကြီးလွန်းပါတယ်။ 120MB အောက် video ရွေးပေးပါ။");
+    if (videoFile.size > 300 * 1024 * 1024) throw new Error("File ကြီးလွန်းပါတယ်။ 300MB အောက် video ရွေးပေးပါ။");
     const form = new FormData();
     form.append("video", videoFile);
     form.append("start", String(start));
     form.append("duration", String(duration));
     form.append("rights", rights);
     form.append("mode", mode);
+    form.append("split", String(split));
+    form.append("partLength", String(partLength));
     const d = await api<{ project: Project }>("/api/projects", { method: "POST", body: form });
-    setProject(d.project);
-    setNotice(`Video ရပါပြီ — မူရင်း ${stamp(d.project.source.duration)}၊ သုံးမယ့်အပိုင်း ${d.project.segment.duration} စက္ကန့်။`);
+    applyProject(d.project);
+    setNotice(d.project.parts.length > 1
+      ? `Video ရပါပြီ — မူရင်း ${stamp(d.project.source.duration)} ကို အပိုင်း ${myNum(d.project.parts.length)} ပိုင်း ခွဲထားပါတယ်။ အပိုင်း ၁ ကနေ စလုပ်ပါ။`
+      : `Video ရပါပြီ — မူရင်း ${stamp(d.project.source.duration)}၊ သုံးမယ့်အပိုင်း ${d.project.segment.duration} စက္ကန့်။`);
     setStep(1);
     loadProjects();
   });
 
   const openProject = (id: string) => run("Project ဖွင့်နေပါတယ်…", async () => {
     const d = await api<{ project: Project }>(`/api/projects/${id}`);
-    setProject(d.project);
-    setStart(d.project.segment.start); setDuration(d.project.segment.duration);
+    applyProject(d.project);
     setRights(d.project.rights); setMode(d.project.mode);
     setStep(d.project.lines.length ? 2 : 1);
   });
 
   const saveLines = async (lines: Line[]) => {
     if (!project) return;
-    const d = await api<{ project: Project }>(`/api/projects/${project.id}`, jsonInit("PATCH", { lines }));
-    setProject(d.project);
+    const d = await api<{ project: Project }>(`/api/projects/${project.id}`, jsonInit("PATCH", { lines, part: project.activePart }));
+    applyProject(d.project);
   };
 
   const generateScript = () => run("AI က ဇာတ်လမ်းကြည့်ပြီး script ရေးနေပါတယ်… (၁ မိနစ်ခန့် ကြာနိုင်ပါတယ်)", async () => {
     if (!project) return;
     if (!consent) throw new Error("AI ဆီ မပို့ခင် ခွင့်ပြုချက်ကို အရင် အမှန်ခြစ်ပေးပါ။");
     await api(`/api/projects/${project.id}`, jsonInit("PATCH", {
-      segment: { start, duration }, mode, rights,
+      ...(partCount > 1 ? {} : { segment: { start, duration } }), mode, rights, part: project.activePart,
     }));
     const d = await api<{ project: Project }>(
-      `/api/projects/${project.id}/script/generate`, jsonInit("POST", { consent: true }));
-    setProject(d.project);
+      `/api/projects/${project.id}/script/generate`, jsonInit("POST", { consent: true, part: project.activePart }));
+    applyProject(d.project);
     setNotice("Script ရပါပြီ။ စာကြောင်းတွေ ပြင်လို့ရပါတယ် — ပြင်ရင် အလိုအလျောက် သိမ်းပါတယ်။");
   });
 
   const applyManual = () => run("Script သိမ်းနေပါတယ်…", async () => {
     if (!project) return;
     const d = await api<{ project: Project }>(
-      `/api/projects/${project.id}/script/manual`, jsonInit("POST", { text: manual }));
-    setProject(d.project);
+      `/api/projects/${project.id}/script/manual`, jsonInit("POST", { text: manual, part: project.activePart }));
+    applyProject(d.project);
     setNotice(`Script ${d.project.lines.length} ကြောင်း သိမ်းပြီးပါပြီ။`);
   });
 
   const generateVoice = () => run("အသံထုတ်နေပါတယ်…", async () => {
     if (!project) return;
     const d = await api<{ project: Project }>(
-      `/api/projects/${project.id}/voice`, jsonInit("POST", { voice: voiceName, speed }));
-    setProject(d.project);
+      `/api/projects/${project.id}/voice`, jsonInit("POST", { voice: voiceName, speed, part: project.activePart }));
+    applyProject(d.project);
     setNotice("အသံရပါပြီ။ တစ်ကြောင်းချင်း နားထောင်ကြည့်လို့ ရပါတယ်။");
   });
 
   const updateSettings = async (patch: Partial<Settings>) => {
     if (!project) return;
     const settings = { ...project.settings, ...patch };
-    setProject({ ...project, settings });
-    await api(`/api/projects/${project.id}`, jsonInit("PATCH", { settings })).catch(() => {});
+    setProject({
+      ...project, settings,
+      parts: project.parts.map((x) => (x.n === project.activePart ? { ...x, settings } : x)),
+    });
+    await api(`/api/projects/${project.id}`, jsonInit("PATCH", { settings, part: project.activePart })).catch(() => {});
   };
 
   const uploadMusic = (file: File) => run("Music တင်နေပါတယ်…", async () => {
     if (!project) return;
     const form = new FormData();
     form.append("music", file);
-    const d = await api<{ project: Project }>(`/api/projects/${project.id}/music`, { method: "POST", body: form });
-    setProject(d.project);
+    const d = await api<{ project: Project }>(`/api/projects/${project.id}/music?part=${project.activePart}`, { method: "POST", body: form });
+    applyProject(d.project);
     setNotice("Background music ထည့်ပြီးပါပြီ။");
   });
 
   const startRender = () => run("Render စတင်နေပါတယ်…", async () => {
     if (!project) return;
     const d = await api<{ render: { status: string; progress: number } }>(
-      `/api/projects/${project.id}/render`, jsonInit("POST", { settings: project.settings }));
+      `/api/projects/${project.id}/render`, jsonInit("POST", { settings: project.settings, part: project.activePart }));
     setRender(d.render);
     if (pollRef.current) window.clearInterval(pollRef.current);
     pollRef.current = window.setInterval(async () => {
       try {
         const s = await api<{ render: { status: string; progress: number; error?: string } | null; output: Project["output"] }>(
-          `/api/projects/${project.id}/render/status`);
+          `/api/projects/${project.id}/render/status?part=${project.activePart}`);
         setRender(s.render);
         if (s.render?.status === "done" || s.render?.status === "error") {
           if (pollRef.current) window.clearInterval(pollRef.current);
           const fresh = await api<{ project: Project }>(`/api/projects/${project.id}`);
-          setProject(fresh.project);
+          applyProject(fresh.project);
           if (s.render.status === "error") setError(s.render.error || "Render မအောင်မြင်ပါဘူး။");
           else setNotice("Recap video ပြီးပါပြီ။ အောက်မှာ ကြည့်ပြီး download ဆွဲလို့ ရပါတယ်။");
           loadProjects();
@@ -182,17 +232,80 @@ export default function App() {
       {notice && <div className="mb-3 rounded-2xl border border-gold/40 bg-gold/10 p-3">{notice}</div>}
       {busy && <div className="mb-3 rounded-2xl border border-cream/20 bg-black/30 p-3">⏳ {busy}</div>}
 
+      {project && step > 0 && (
+        <section className={`${card} mb-3`}>
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="font-bold text-goldlight">
+              အပိုင်းများ ({myNum(partCount)} ပိုင်း) — မူရင်း {stamp(project.source.duration)}
+            </h3>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <span className="text-cream/70">တစ်ပိုင်းကြာချိန်:</span>
+            {PART_LENGTHS.map((len) => (
+              <button key={len} disabled={Boolean(busy)} onClick={() => resplit(len)}
+                className={`rounded-full px-3 py-1.5 font-bold ${partLength === len ? "bg-gold text-black" : "bg-black/30"}`}>
+                {myNum(len)}s
+              </button>
+            ))}
+          </div>
+          <div className="space-y-2">
+            {project.parts.map((part) => (
+              <button key={part.n} disabled={Boolean(busy)} onClick={() => selectPart(part.n)}
+                className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-left ${
+                  part.n === project.activePart ? "border border-gold bg-gold/15" : "bg-black/30"}`}>
+                <span className="font-bold">
+                  အပိုင်း {myNum(part.n)} · {stamp(part.start)}–{stamp(part.start + part.duration)}
+                </span>
+                <span className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-bold ${
+                  part.status === "done" ? "bg-green-600 text-white"
+                    : part.status === "none" ? "bg-cream/20 text-cream/80" : "bg-gold text-black"}`}>
+                  {STATUS_LABEL[part.status] || part.status}
+                </span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
       {step === 0 && (
         <section className={card}>
           <h2 className="text-lg font-bold text-goldlight">အဆင့် ၁ — Video ရွေးပါ</h2>
-          <label className={label}>Video file (120MB အောက်)</label>
+          <label className={label}>Video file (300MB အောက်)</label>
           <input type="file" accept="video/*" className="w-full"
             onChange={(e) => {
               const f = e.target.files?.[0] || null;
               setVideoFile(f);
               if (f) setVideoUrl(URL.createObjectURL(f));
             }} />
-          {videoUrl && <video src={videoUrl} controls className="w-full rounded-2xl bg-black" />}
+          {videoUrl && (
+            <video src={videoUrl} controls className="w-full rounded-2xl bg-black"
+              onLoadedMetadata={(e) => setSourceDuration(e.currentTarget.duration || 0)} />
+          )}
+          {videoFile && videoFile.size > 120 * 1024 * 1024 && (
+            <p className="rounded-xl bg-gold/10 border border-gold/30 p-2 text-sm">
+              ⚠️ File ကြီးပါတယ် — Render free မှာ တင်တာ/render ကြာနိုင်ပြီး server restart ဖြစ်ရင် project ပျောက်နိုင်ပါတယ်။ ပြီးတဲ့ MP4 ကို ချက်ချင်း download ဆွဲထားပါ။
+            </p>
+          )}
+          <label className="flex items-start gap-2 text-sm">
+            <input type="checkbox" checked={split} onChange={(e) => setSplit(e.target.checked)} className="mt-1 h-5 w-5" />
+            Video တစ်ခုလုံးကို အပိုင်းခွဲပြီး တစ်ပိုင်းချင်း ထုတ်မယ်
+            {sourceDuration > 0 && split
+              ? ` (မူရင်း ${stamp(sourceDuration)} → အပိုင်း ${myNum(Math.max(1, Math.ceil(sourceDuration / partLength - (sourceDuration % partLength > 0 && sourceDuration % partLength < 10 ? 1 : 0))))} ပိုင်းခန့်)`
+              : ""}
+          </label>
+          {split ? (
+            <div>
+              <label className={label}>တစ်ပိုင်း ကြာချိန်</label>
+              <div className="grid grid-cols-4 gap-2">
+                {PART_LENGTHS.map((len) => (
+                  <button key={len} onClick={() => setPartLength(len)}
+                    className={`rounded-xl py-2.5 font-bold ${partLength === len ? "bg-gold text-black" : "bg-black/30"}`}>
+                    {myNum(len)} စက္ကန့်
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className={label}>စမယ့်အချိန် (စက္ကန့်)</label>
@@ -203,6 +316,7 @@ export default function App() {
               <input type="number" min={5} max={180} value={duration} onChange={(e) => setDuration(Number(e.target.value))} />
             </div>
           </div>
+          )}
           <div>
             <label className={label}>ပုံစံ</label>
             <select value={mode} onChange={(e) => setMode(e.target.value)}>
@@ -240,7 +354,7 @@ export default function App() {
                 <button key={p.id} onClick={() => openProject(p.id)}
                   className="mt-2 flex w-full items-center justify-between rounded-xl bg-black/30 px-3 py-2.5 text-left">
                   <span className="truncate">{p.name}</span>
-                  <span className="text-xs text-cream/60">{p.hasOutput ? "video ပြီးပြီး" : "ဆက်လုပ်ရန်"}</span>
+                  <span className="text-xs text-cream/60">{p.partCount && p.partCount > 1 ? `အပိုင်း ${myNum(p.partsDone || 0)}/${myNum(p.partCount)} ပြီးပြီး` : p.hasOutput ? "video ပြီးပြီး" : "ဆက်လုပ်ရန်"}</span>
                 </button>
               ))}
             </div>
@@ -252,7 +366,7 @@ export default function App() {
         <section className={card}>
           <h2 className="text-lg font-bold text-goldlight">အဆင့် ၂ — Script</h2>
           <p className="text-sm text-cream/70">
-            {project.name} · အပိုင်း {stamp(project.segment.start)} ကနေ {project.segment.duration} စက္ကန့်
+            {project.name} · အပိုင်း {myNum(project.activePart)}/{myNum(partCount)} · {stamp(project.segment.start)}–{stamp(project.segment.start + project.segment.duration)}
           </p>
           <label className="flex items-start gap-2 text-sm">
             <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} className="mt-1 h-5 w-5" />
@@ -343,7 +457,7 @@ export default function App() {
                     <p className="text-sm"><span className="text-goldlight">[{stamp(line.time)}]</span> {line.text}</p>
                     {vf && (
                       <>
-                        <audio controls src={`/api/projects/${project.id}/voice/${i}`} className="mt-1 w-full" />
+                        <audio controls src={`/api/projects/${project.id}/voice/${i}?part=${project.activePart}`} className="mt-1 w-full" />
                         <p className={`text-xs ${over ? "text-red-300" : "text-cream/60"}`}>
                           အသံ {vf.duration.toFixed(1)}s / အခန်းနေရာ {win.toFixed(1)}s
                           {over ? " — ⚠️ အသံ ရှည်နေပါတယ်၊ စာကြောင်း တိုပေးပါ ဒါမှမဟုတ် speed တင်ပါ" : ""}
@@ -434,18 +548,29 @@ export default function App() {
 
           {project.output && (
             <div className="space-y-2">
-              <video controls src={`/api/projects/${project.id}/files/output`} className="w-full rounded-2xl bg-black" />
-              <a href={`/api/projects/${project.id}/files/output`} download
+              <video controls src={`/api/projects/${project.id}/files/output?part=${project.activePart}`} className="w-full rounded-2xl bg-black" />
+              <a href={`/api/projects/${project.id}/files/output?part=${project.activePart}`} download
                 className="block rounded-2xl bg-gold py-3.5 text-center text-lg font-bold text-black">
-                ⬇️ MP4 Download
+                ⬇️ အပိုင်း {myNum(project.activePart)} MP4 Download
               </a>
-              <a href={`/api/projects/${project.id}/files/srt`} download
+              <a href={`/api/projects/${project.id}/files/srt?part=${project.activePart}`} download
                 className="block rounded-2xl border border-gold py-3 text-center font-bold text-goldlight">
                 စာတန်းထိုးအတွက် .srt Download
               </a>
               <p className="text-sm text-cream/70">
                 Video ထဲမှာ စာတန်းထိုး မပါပါဘူး — .srt ကို သုံးပြီး ကိုယ်တိုင် ထည့်ပါ။
               </p>
+              {project.activePart < partCount && (
+                <button className={btn} disabled={Boolean(busy)}
+                  onClick={() => selectPart(project.activePart + 1, 1)}>
+                  နောက်အပိုင်း ဆက်လုပ်မယ် (အပိုင်း {myNum(project.activePart + 1)}) →
+                </button>
+              )}
+              {project.activePart >= partCount && partCount > 1 && (
+                <p className="rounded-xl bg-green-900/40 border border-green-300/30 p-2 text-center font-bold">
+                  အပိုင်းအားလုံး ပြီးပါပြီ 🎉
+                </p>
+              )}
             </div>
           )}
         </section>

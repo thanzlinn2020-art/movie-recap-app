@@ -67,7 +67,7 @@ export async function callGemini(content, { deadlineMs = 150000 } = {}) {
   throw err;
 }
 
-export function buildScriptPrompt({ mode = "recap", duration, rights = "unknown" }) {
+export function buildScriptPrompt({ mode = "recap", duration, rights = "unknown", partNumber = 1, partCount = 1 }) {
   const d = Math.round(duration);
   const modeRule = mode === "translate"
     ? [
@@ -84,7 +84,12 @@ export function buildScriptPrompt({ mode = "recap", duration, rights = "unknown"
     "Each line's narration must describe the people and action actually on screen at that timestamp, in chronological order.",
     `LINE LENGTH RULE (critical): Burmese TTS speaks about 8 characters per second at natural speed. Each line covers about 4 seconds, so each line MUST be at most 32 Burmese characters (count every character, not words). Total of all lines must be about ${d * 8} characters for ${d} seconds — no more. Short, punchy lines only; if a thought is longer, split it across the next timestamp instead of making one long line. Lines that are too long make the voice overrun its scene, which is a failure. Before answering, count characters per line and shorten any line over 32 characters.`,
     "Write clean, correct Burmese spelling (Myanmar Unicode), natural spoken storytelling, short sentences. This clean script is also used for subtitles, so do NOT use phonetic spelling here.",
-    "First line is a strong hook for the first 2 seconds: curiosity or emotion, true to the video, no invented facts.",
+    partCount > 1
+      ? (partNumber === 1
+        ? `PART CONTEXT: this is Part 1 of ${partCount} of a longer video. First line is a strong hook for the first 2 seconds: curiosity or emotion, true to the video, no invented facts. End this part at a suspenseful point so viewers want Part 2, without inventing facts.`
+        : `PART CONTEXT: this is Part ${partNumber} of ${partCount} of a longer video, continuing from the previous part. The first line must be a short continuation line that re-hooks viewers (for example in Burmese: "အရင်အပိုင်းမှာ ... အခု ဆက်ကြည့်ရအောင်" style, based only on what is visible here), then continue the story from this segment. Do not restart the whole story and do not invent what happened in earlier parts beyond a generic continuation phrase.`)
+      : "First line is a strong hook for the first 2 seconds: curiosity or emotion, true to the video, no invented facts.",
+    "Timestamps are relative to this part's start (0-based), not the whole video.",
     rights === "unknown"
       ? "RIGHTS: usage rights are unverified. Never claim short clips, cropping, mirroring, or speed changes make footage copyright-free. In rightsNote state 'Rights verification required' in Burmese and suggest a transformative alternative if needed."
       : `RIGHTS: source rights status is '${rights}'. Still never guarantee copyright safety in rightsNote.`,
@@ -95,8 +100,8 @@ export function buildScriptPrompt({ mode = "recap", duration, rights = "unknown"
 }
 
 /** Generate script via Gemini; retries once if output is not Burmese JSON. */
-export async function generateScript({ frames, audioBase64, mode, duration, rights }) {
-  const prompt = buildScriptPrompt({ mode, duration, rights });
+export async function generateScript({ frames, audioBase64, mode, duration, rights, partNumber = 1, partCount = 1 }) {
+  const prompt = buildScriptPrompt({ mode, duration, rights, partNumber, partCount });
   const content = [{ type: "text", text: prompt }];
   for (const frame of frames) {
     content.push({ type: "text", text: `Frame at ${stamp(frame.time)} (${frame.time}s):` });

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { parseScript, toPhonetic, buildSrt, parseModelJson, isMostlyMyanmar } from "../server/lib/text.js";
 import { buildVideoFilter, buildRenderFilter, buildRenderArgs, outputSize } from "../server/lib/ffmpeg.js";
 import { buildScriptPrompt } from "../server/lib/gemini.js";
+import { splitParts, partStatus, ensureParts, getPart, syncTop } from "../server/lib/parts.js";
 
 test("parseScript: timestamped lines", () => {
   const lines = parseScript("[0:00] ပထမ\n[0:04] ဒုတိယ\n1:12 နောက်ဆုံး");
@@ -94,4 +95,52 @@ test("script prompt: full-duration + rights rules", () => {
   assert.match(p, /never claim short clips/i);
   const t = buildScriptPrompt({ mode: "translate", duration: 60, rights: "own" });
   assert.match(t, /TRANSLATE DIALOGUE FAITHFULLY/);
+});
+
+test("splitParts: whole video covered, remainder rules", () => {
+  assert.deepEqual(splitParts(150, 70).map((p) => [p.n, p.start, p.duration]),
+    [[1, 0, 70], [2, 70, 70], [3, 140, 10]]);
+  assert.deepEqual(splitParts(145, 70).map((p) => [p.start, p.duration]), [[0, 70], [70, 75]]);
+  assert.deepEqual(splitParts(65, 70).map((p) => p.duration), [65]);
+  assert.deepEqual(splitParts(240, 60).map((p) => p.start), [0, 60, 120, 180]);
+  assert.deepEqual(splitParts(0, 70), [{ n: 1, start: 0, duration: 70 }]);
+  const parts = splitParts(479, 90);
+  assert.equal(parts.reduce((a, p) => a + p.duration, 0), 479);
+});
+
+test("partStatus badges", () => {
+  assert.equal(partStatus({}), "none");
+  assert.equal(partStatus({ lines: [{ time: 0, text: "x" }] }), "script");
+  assert.equal(partStatus({ lines: [1], voice: { files: [1] } }), "voice");
+  assert.equal(partStatus({ output: { file: "o.mp4" }, voice: { files: [1] } }), "done");
+});
+
+test("ensureParts: legacy project migrates to Part 1, work preserved per part", () => {
+  const legacy = {
+    segment: { start: 10, duration: 60 }, hook: "h", titles: [], captions: [],
+    rightsNote: "", lines: [{ time: 0, text: "a" }], voice: null,
+    musicFile: null, output: { file: "output.mp4" }, settings: { aspect: "16:9" },
+  };
+  ensureParts(legacy);
+  assert.equal(legacy.parts.length, 1);
+  assert.equal(legacy.parts[0].start, 10);
+  assert.equal(legacy.parts[0].dir, "");
+  assert.equal(partStatus(legacy.parts[0]), "done");
+  assert.equal(legacy.segment.duration, 60);
+  // switching parts mirrors that part only
+  legacy.parts.push({ n: 2, start: 70, duration: 60, dir: "parts/2", hook: "", titles: [],
+    captions: [], rightsNote: "", lines: [], voice: null, musicFile: null, output: null, settings: {} });
+  legacy.activePart = 2; syncTop(legacy);
+  assert.equal(legacy.segment.start, 70);
+  assert.equal(legacy.lines.length, 0);
+  assert.equal(getPart(legacy, 1).lines.length, 1);
+});
+
+test("script prompt: part context", () => {
+  const p1 = buildScriptPrompt({ duration: 70, partNumber: 1, partCount: 3 });
+  assert.match(p1, /Part 1 of 3/);
+  const p2 = buildScriptPrompt({ duration: 70, partNumber: 2, partCount: 3 });
+  assert.match(p2, /Part 2 of 3/);
+  assert.match(p2, /continuation/i);
+  assert.match(p2, /0-based/);
 });
