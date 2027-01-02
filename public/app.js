@@ -7,7 +7,7 @@ import {
   segmentCount, audioChunkRanges, splitSamples, frameCountForSegment, speechBounds,
   framesForChunk, snapSubtitlePos, fontFamilyFromFileName, isSupportedFontFile,
   parseTimedScript, stripTimedScript, timedSegmentCues,
-  createLatestToken, computeFraming, outputSizeForAspect,
+  createLatestToken, computeFraming, outputSizeForAspect, easyStepStates,
   FRAMING_ASPECTS, FRAMING_MODES,
 } from "./utils.js";
 
@@ -89,6 +89,7 @@ const state = {
   resultExt: "mp4",
   exporting: false,
   exportCancelled: false,
+  easyBusy: false, // one-tap Generate flow is running
 };
 
 // Latest-wins guard: a background alignment that finishes after the
@@ -168,6 +169,7 @@ function applySegment(index) {
   const preview = $("videoPreview");
   if (preview.src) preview.currentTime = state.segmentStart;
   if (typeof refreshSpeedInfo === "function") refreshSpeedInfo();
+  updateEasyPanel();
 }
 function clearPartWork() {
   invalidateAlignment();
@@ -329,6 +331,7 @@ function refreshButtons() {
   $("scriptCount").textContent = `စာလုံး ${$("scriptText").value.trim().length} လုံး`;
   $("alignBtn").disabled = state.alignBusy ||
     !(state.narrationBlob && $("scriptText").value.trim());
+  updateEasyPanel();
 }
 $("scriptConsent").addEventListener("change", refreshButtons);
 $("ttsConsent").addEventListener("change", refreshButtons);
@@ -2638,6 +2641,242 @@ async function exportVideo() {
 }
 
 
+// ---------- easy one-tap Generate ----------
+// One big button runs the existing manual pipeline end to end:
+// summary script -> Thiha narration at 1.30x -> scene fitting ->
+// step 4 export (full-segment trim, video speed sync, burned subtitles).
+// It drives the same buttons/state as the manual flow and polls for
+// completion, so every existing safeguard (consent, stall watchdog,
+// no-overlap scheduling, freeze-frame confirm) still applies.
+const EASY_STEP_COUNT = 4;
+
+function setEasyChecklist(activeIndex, failedIndex = -1) {
+  const states = easyStepStates(EASY_STEP_COUNT, activeIndex, failedIndex);
+  const icons = { waiting: "○", active: "◌", done: "✓", error: "!" };
+  document.querySelectorAll("#easyChecklist li").forEach((li, i) => {
+    li.className = states[i] || "waiting";
+    const icon = li.querySelector(".easy-check-icon");
+    if (icon) icon.textContent = icons[states[i]] || "○";
+  });
+}
+
+function showEasyError(message) {
+  const el = $("easyError");
+  el.textContent = message;
+  el.hidden = false;
+  showStatus(message, "error");
+}
+
+function updateEasyPanel() {
+  const btn = $("easyGenerateBtn");
+  if (!btn) return;
+  $("easyVideoInfo").textContent = state.videoFile
+    ? `${state.videoFile.name} · ${partLabel()} / စုစုပေါင်း ${totalSegments()} ပိုင်း · ` +
+      `${formatDuration(state.segmentStart)}–${formatDuration(state.segmentEnd)}`
+    : "ဗီဒီယို မရွေးရသေးပါဘူး";
+  $("easySegmentLengthSelect").value = String(state.segmentSeconds);
+  $("easySegmentInput").value = String(state.segmentIndex + 1);
+  $("easySegmentInput").max = String(Math.max(1, totalSegments()));
+  $("easyPrevSegmentBtn").disabled = !state.videoFile || state.segmentIndex <= 0;
+  $("easyNextSegmentBtn").disabled =
+    !state.videoFile || state.segmentIndex >= totalSegments() - 1;
+  // The easy consent mirrors the two manual consent checkboxes.
+  $("easyConsent").checked = $("scriptConsent").checked && $("ttsConsent").checked;
+  btn.disabled = state.easyBusy || !state.videoFile || !$("easyConsent").checked;
+  btn.textContent = state.easyBusy
+    ? "လုပ်နေပါတယ်… screen ကို ဖွင့်ထားပေးပါ"
+    : "✨ Generate — အကုန် အလိုအလျောက် လုပ်မယ်";
+  $("easyDownloadWrap").hidden = !state.resultBlob;
+}
+
+$("easyConsent").addEventListener("change", () => {
+  const ok = $("easyConsent").checked;
+  $("scriptConsent").checked = ok;
+  $("ttsConsent").checked = ok;
+  refreshButtons();
+});
+$("easySegmentLengthSelect").addEventListener("change", () => {
+  switchSegmentLength(Number($("easySegmentLengthSelect").value));
+  updateEasyPanel();
+});
+$("easyPrevSegmentBtn").addEventListener("click", () => {
+  switchSegment(state.segmentIndex - 1);
+  updateEasyPanel();
+});
+$("easyNextSegmentBtn").addEventListener("click", () => {
+  switchSegment(state.segmentIndex + 1);
+  updateEasyPanel();
+});
+$("easySegmentInput").addEventListener("change", () => {
+  const n = Number($("easySegmentInput").value);
+  if (Number.isFinite(n) && n >= 1) switchSegment(Math.round(n) - 1);
+  updateEasyPanel();
+});
+$("easyVoiceSelect").addEventListener("change", () => {
+  $("voiceSelect").value = $("easyVoiceSelect").value;
+});
+$("easyDownloadBtn").addEventListener("click", () => $("downloadVideoBtn").click());
+$("easyDownloadSrtBtn").addEventListener("click", () => downloadSrt());
+
+function easyStatusText() {
+  const el = $("status");
+  return el.hidden ? "" : el.textContent.trim();
+}
+function easyStatusIsError() {
+  const el = $("status");
+  return !el.hidden && el.classList.contains("error");
+}
+
+/**
+ * Poll until isDone() is true. Throws a Burmese Error when isFailed()
+ * returns a message, or when the timeout passes — the caller marks the
+ * checklist step as error and stops the flow there.
+ */
+async function waitForEasy(isDone, isFailed, timeoutMs, timeoutMessage) {
+  const startedAt = Date.now();
+  for (;;) {
+    if (isDone()) return;
+    const failure = isFailed ? isFailed() : null;
+    if (failure) throw new Error(failure);
+    if (Date.now() - startedAt > timeoutMs) throw new Error(timeoutMessage);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+  }
+}
+
+$("easyGenerateBtn").addEventListener("click", async () => {
+  if (state.easyBusy) return;
+  if (!state.videoFile) {
+    showEasyError("အရင်ဆုံး ဗီဒီယို ရွေးပေးပါရှင်။");
+    return;
+  }
+  if (!$("easyConsent").checked) {
+    showEasyError("AI သုံးခွင့် အမှန်ခြစ်လေး အရင် ခြစ်ပေးပါရှင်။");
+    return;
+  }
+  state.easyBusy = true;
+  $("easyError").hidden = true;
+  clearStatus();
+  let phase = 0;
+  try {
+    // Fixed easy-mode settings, mirrored into the manual controls.
+    document.querySelector('input[name="scriptMode"][value="summary"]').checked = true;
+    $("voiceSelect").value = $("easyVoiceSelect").value;
+    $("speedRange").value = "1.3";
+    $("scriptConsent").checked = true;
+    $("ttsConsent").checked = true;
+    refreshSpeedInfo();
+    refreshButtons();
+
+    // 1) Summary script (timestamped lines from the existing generator).
+    phase = 0;
+    setEasyChecklist(phase);
+    const prevScript = $("scriptText").value.trim();
+    $("generateScriptBtn").click();
+    await waitForEasy(
+      () => !$("generateScriptBtn").disabled &&
+        Boolean($("scriptText").value.trim()) &&
+        ($("scriptText").value.trim() !== prevScript ||
+          $("status").classList.contains("ok")),
+      () => {
+        if ($("generateScriptBtn").disabled) return null;
+        if (easyStatusIsError()) return easyStatusText();
+        if (easyStatusText().includes("ရပ်လိုက်ပါပြီ") &&
+            $("scriptText").value.trim() === prevScript) {
+          return "စာသားထုတ်တာ ရပ်သွားပါတယ်ရှင်။ Generate ကို ထပ်နှိပ်ပြီး ပြန်စမ်းနိုင်ပါတယ်။";
+        }
+        return null;
+      },
+      // Realtime audio capture can take the whole segment, plus API time.
+      (segmentLength() + 480) * 1000,
+      "စာသားထုတ်တာ အရမ်းကြာနေလို့ ရပ်လိုက်ပါတယ်ရှင်။ အင်တာနက် စစ်ပြီး Generate ကို ထပ်နှိပ်ပေးပါ။",
+    );
+
+    // 2) Narration at 1.30x with the chosen Burmese voice.
+    phase = 1;
+    setEasyChecklist(phase);
+    $("voiceSelect").value = $("easyVoiceSelect").value;
+    $("speedRange").value = "1.3";
+    refreshSpeedInfo();
+    refreshButtons();
+    const prevNarrationId = state.narrationId;
+    $("generateTtsBtn").click();
+    await waitForEasy(
+      () => state.narrationId !== prevNarrationId &&
+        Boolean(state.narrationBlob) && !$("generateTtsBtn").disabled,
+      () => (!$("generateTtsBtn").disabled && easyStatusIsError()
+        ? easyStatusText()
+        : null),
+      5 * 60 * 1000,
+      "အသံထုတ်တာ အရမ်းကြာနေလို့ ရပ်လိုက်ပါတယ်ရှင်။ Generate ကို ထပ်နှိပ်ပြီး ပြန်စမ်းနိုင်ပါတယ်။",
+    );
+
+    // 3) Fit lines to scenes: timed narration is already anchored; an
+    // untimed script may still be auto-aligning in the background, so
+    // give that a bounded chance to finish before exporting.
+    phase = 2;
+    setEasyChecklist(phase);
+    if (state.alignBusy) {
+      await waitForEasy(
+        () => !state.alignBusy,
+        null,
+        2 * 60 * 1000,
+        "ဇာတ်ဝင်ခန်းနဲ့ ညှိတာ ကြာနေပါတယ်ရှင်။",
+      ).catch(() => { /* export with current timing instead of failing */ });
+    }
+    refreshTimingInfo();
+
+    // 4) Export from step 4: full-segment trim, video speed sync on,
+    // burned subtitles on. The freeze-frame confirm (if narration is
+    // longer than the video) is the existing dialog, left as-is.
+    phase = 3;
+    setEasyChecklist(phase);
+    goToStep(4);
+    if (state.step !== 4) {
+      throw new Error("နောက်ဆုံး video ထုတ်တဲ့ အဆင့်ကို သွားလို့မရပါဘူးရှင်။ စာသား ရှိမရှိ စစ်ပေးပါ။");
+    }
+    $("trimStart").value = "0";
+    $("trimEnd").value = String(segmentLength());
+    $("videoSpeedSync").checked = true;
+    $("burnSubtitles").checked = true;
+    refreshTrimLabels();
+    updateSubtitlePreview();
+    const prevResult = state.resultBlob;
+    const exportClickedAt = Date.now();
+    $("exportBtn").click();
+    await waitForEasy(
+      () => Boolean(state.resultBlob) && state.resultBlob !== prevResult &&
+        !state.exporting,
+      () => {
+        if (state.exporting || Date.now() - exportClickedAt < 800) return null;
+        const text = easyStatusText();
+        if (easyStatusIsError()) return text;
+        if (/မထုတ်သေးပါဘူး|ရပ်လိုက်ပါပြီ|ရပ်သွားလို့/.test(text)) {
+          return text || "နောက်ဆုံး video ထုတ်တာ ရပ်သွားပါတယ်ရှင်။";
+        }
+        return null;
+      },
+      (segmentLength() / 1.3 + 240) * 1000,
+      "နောက်ဆုံး video ထုတ်တာ အရမ်းကြာနေလို့ ရပ်လိုက်ပါတယ်ရှင်။ screen ဖွင့်ထားပြီး Generate ကို ထပ်နှိပ်ပေးပါ။",
+    );
+
+    setEasyChecklist(EASY_STEP_COUNT);
+    showStatus("ပြီးပါပြီရှင်။ နောက်ဆုံး video ကို ဒေါင်းလုဒ် လုပ်နိုင်ပါပြီ။", "ok");
+    $("easyPanel").scrollIntoView({ behavior: "smooth", block: "start" });
+  } catch (err) {
+    setEasyChecklist(phase, phase);
+    showEasyError(
+      err?.message && /[က-႟]/.test(err.message)
+        ? err.message
+        : "အဆင်မပြေ ဖြစ်သွားပါတယ်ရှင်။ Generate ကို ထပ်နှိပ်ပြီး ပြန်စမ်းနိုင်ပါတယ်။",
+    );
+    $("easyPanel").scrollIntoView({ behavior: "smooth", block: "start" });
+  } finally {
+    state.easyBusy = false;
+    refreshButtons();
+  }
+});
+
+
 // ---------- thumbnail (manual frame + AI) ----------
 function drawThumbnailTitle(ctx, W, H, style, title) {
   if (!title) return;
@@ -2968,6 +3207,9 @@ $("restartBtn").addEventListener("click", () => {
   $("scriptConsent").checked = false;
   $("ttsConsent").checked = false;
   $("aiThumbnailConsent").checked = false;
+  $("easyConsent").checked = false;
+  setEasyChecklist(-1);
+  $("easyError").hidden = true;
   invalidateAlignment();
   state.narrationId += 1;
   state.alignAttemptKey = null;
@@ -2980,7 +3222,7 @@ $("restartBtn").addEventListener("click", () => {
   $("aiThumbnailRegenBtn").hidden = true;
   $("flipToggle").checked = false;
   applyFlipPreview();
-  $("speedRange").value = "1";
+  $("speedRange").value = "1.3";
   $("trimStart").value = "0";
   goToStep(1);
   showStatus("အသစ် စလိုက်ပါပြီ။ ဗီဒီယို အသစ် ရွေးနိုင်ပါပြီ။", "ok");

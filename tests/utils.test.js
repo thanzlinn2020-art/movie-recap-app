@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   formatSrtTime, splitCues, buildSrt, cueTimeline,
   encodeWav, base64DecodedSize, estimateNarrationSeconds,
-  createLatestToken, computeFraming, outputSizeForAspect,
+  createLatestToken, computeFraming, outputSizeForAspect, easyStepStates,
 } from "../public/utils.js";
 
 test("formatSrtTime formats HH:MM:SS,mmm", () => {
@@ -544,4 +544,12 @@ test("timedSegmentCues keeps subtitles inside their scene window", () => {
   assert.equal(cues[1].start, 10);
   assert.ok(cues[1].end <= 18);
   assert.equal(cues[2].start, 18);
+});
+
+test("easyStepStates drives the one-tap Generate checklist", () => {
+  assert.deepEqual(easyStepStates(4, 0), ["active", "waiting", "waiting", "waiting"]);
+  assert.deepEqual(easyStepStates(4, 2), ["done", "done", "active", "waiting"]);
+  assert.deepEqual(easyStepStates(4, 4), ["done", "done", "done", "done"]);
+  assert.deepEqual(easyStepStates(4, 1, 1), ["done", "error", "waiting", "waiting"]);
+  assert.deepEqual(easyStepStates(0, 0), []);
 });

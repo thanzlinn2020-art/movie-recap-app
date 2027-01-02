@@ -41,6 +41,61 @@
 <div id="status" class="status" role="status" aria-live="polite" hidden></div>
 
 <main>
+  <!-- လွယ်ကူတဲ့ တစ်ချက်နှိပ် Generate -->
+  <section id="easyPanel" class="panel easy-panel" aria-labelledby="easyTitle">
+    <p class="easy-brand">LYNN AI STORIES</p>
+    <h2 id="easyTitle">✨ လွယ်လွယ်ကူကူ Generate</h2>
+    <p class="info">ဗီဒီယိုရွေး၊ အပိုင်းရွေး၊ ခွင့်ပြုချက် အမှန်ခြစ်ပြီး Generate တစ်ချက်ပဲ နှိပ်ပါ။ စာသား၊ အသံ၊ စာတန်းထိုးနဲ့ နောက်ဆုံး video အထိ အလိုအလျောက် လုပ်ပေးပါမယ်။ ကိုယ်တိုင် အဆင့်လိုက် လုပ်ချင်ရင် အောက်က အဆင့် ၁–၄ ကိုလည်း သုံးနိုင်ပါတယ်။</p>
+
+    <label class="file-btn easy-file-btn" for="videoInput">၁။ ဖုန်း gallery ကနေ ဗီဒီယို ရွေးမယ်</label>
+    <p id="easyVideoInfo" class="info" aria-live="polite">ဗီဒီယို မရွေးရသေးပါဘူး</p>
+
+    <label class="field-label" for="easySegmentLengthSelect">၂။ အပိုင်းကြာချိန်</label>
+    <select id="easySegmentLengthSelect">
+      <option value="60" selected>၁ မိနစ် (စက္ကန့် ၆၀)</option>
+      <option value="120">၂ မိနစ်</option>
+      <option value="180">၃ မိနစ်</option>
+    </select>
+    <div class="segment-row">
+      <button type="button" id="easyPrevSegmentBtn" class="btn btn-small">← အပိုင်း အရင်</button>
+      <label class="segment-input-label" for="easySegmentInput">အပိုင်းနံပါတ်
+        <input id="easySegmentInput" type="number" min="1" step="1" value="1" inputmode="numeric">
+      </label>
+      <button type="button" id="easyNextSegmentBtn" class="btn btn-small">အပိုင်း နောက် →</button>
+    </div>
+
+    <label class="field-label" for="easyVoiceSelect">၃။ မြန်မာအသံ ရွေးပါ</label>
+    <select id="easyVoiceSelect">
+      <option value="edge:Thiha" selected>သီဟ — အမျိုးသား အသံ (အခမဲ့)</option>
+      <option value="edge:Nilar">နီလာ — အမျိုးသမီး အသံ (အခမဲ့)</option>
+    </select>
+    <p class="info">ပုံစံ — ဇာတ်လမ်းအကျဉ်းချုပ် · အသံနဲ့ video အမြန်နှုန်း 1.30× · မြန်မာစာတန်းထိုး ထည့်ရိုက်ပါမယ်</p>
+
+    <div class="notice">
+      <p>ရွေးထားတဲ့ အပိုင်းရဲ့ ပုံအနည်းငယ်နဲ့ အသံကို စာသားထုတ်ဖို့ Groq / AssemblyAI / Gemini AI ဆီ၊ စာသားကို အသံထုတ်ဖို့ Microsoft Edge ဆီ ပို့ပါမယ်။ မူရင်းဗီဒီယိုအပြည့်အစုံကို မပို့ပါဘူး။</p>
+      <label class="check-row">
+        <input type="checkbox" id="easyConsent">
+        <span>၄။ နားလည်ပါတယ်၊ AI သုံးခွင့် ပြုပါတယ်</span>
+      </label>
+    </div>
+
+    <button type="button" id="easyGenerateBtn" class="btn easy-generate-btn" disabled>✨ Generate — အကုန် အလိုအလျောက် လုပ်မယ်</button>
+
+    <ol id="easyChecklist" class="easy-checklist" aria-label="Generate တိုးတက်မှု">
+      <li data-easy-step="0" class="waiting"><span class="easy-check-icon" aria-hidden="true">○</span>စာသားထုတ်နေပါတယ်</li>
+      <li data-easy-step="1" class="waiting"><span class="easy-check-icon" aria-hidden="true">○</span>အသံထုတ်နေပါတယ်</li>
+      <li data-easy-step="2" class="waiting"><span class="easy-check-icon" aria-hidden="true">○</span>ဇာတ်ဝင်ခန်းနဲ့ ညှိနေပါတယ်</li>
+      <li data-easy-step="3" class="waiting"><span class="easy-check-icon" aria-hidden="true">○</span>နောက်ဆုံး video ထုတ်နေပါတယ်</li>
+    </ol>
+    <p id="easyError" class="easy-error" role="alert" hidden></p>
+
+    <div id="easyDownloadWrap" hidden>
+      <button type="button" id="easyDownloadBtn" class="btn btn-primary btn-block">နောက်ဆုံး MP4 ဗီဒီယို ဒေါင်းလုဒ်လုပ်မယ်</button>
+      <button type="button" id="easyDownloadSrtBtn" class="btn btn-ghost btn-block">SRT စာတန်းထိုး ဒေါင်းလုဒ်လုပ်မယ်</button>
+    </div>
+    <p class="info">လုပ်နေချိန် ဖုန်း screen ကို ဖွင့်ထားပေးပါ။ စာသားနဲ့ အသံက page ထဲမှာပဲ ရှိတာမို့ refresh မလုပ်ပါနဲ့။</p>
+  </section>
+
   <!-- အဆင့် ၁ -->
   <section id="step1" class="panel" aria-labelledby="step1Title">
     <h2 id="step1Title">ဗီဒီယိုရွေးမယ်</h2>

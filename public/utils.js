@@ -946,3 +946,25 @@ export function timedSegmentCues(segments) {
   });
   return cues;
 }
+
+/**
+ * Checklist states for the easy one-tap Generate flow.
+ * activeIndex = step currently running (total = all done).
+ * failedIndex >= 0 marks that step as error, earlier steps done,
+ * later steps still waiting.
+ * Returns an array of "waiting" | "active" | "done" | "error".
+ */
+export function easyStepStates(total, activeIndex, failedIndex = -1) {
+  const count = Math.max(0, Math.floor(Number(total) || 0));
+  return Array.from({ length: count }, (_, i) => {
+    if (failedIndex >= 0) {
+      if (i < failedIndex) return "done";
+      if (i === failedIndex) return "error";
+      return "waiting";
+    }
+    if (activeIndex >= count) return "done";
+    if (i < activeIndex) return "done";
+    if (i === activeIndex) return "active";
+    return "waiting";
+  });
+}

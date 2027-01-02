@@ -601,3 +601,67 @@ progress::-moz-progress-bar {
   .panel { border-radius: 16px; }
   .ai-thumb-box { padding: 14px 12px 4px; }
 }
+
+/* ---------- easy one-tap Generate (LYNN AI STORIES emerald/gold) ---------- */
+.easy-panel {
+  border: 1.5px solid rgba(212, 175, 55, .65);
+  background:
+    radial-gradient(120% 220px at 100% 0, rgba(212, 175, 55, .16), transparent 60%),
+    linear-gradient(160deg, var(--mode-checked-bg), var(--card) 70%);
+  box-shadow: 0 8px 24px rgba(7, 39, 29, .12);
+}
+.easy-brand {
+  margin: 0 0 2px; font-size: .72rem; font-weight: 800;
+  letter-spacing: .32em; color: var(--gold-deep, #a9861f);
+}
+.easy-file-btn { margin-top: 6px; }
+.easy-generate-btn {
+  display: block; width: 100%; margin: 14px 0 6px;
+  min-height: 64px; font-size: 1.08rem; color: #fff;
+  background: linear-gradient(140deg, var(--emerald-600, #116149), var(--emerald-800, #0b3d2e));
+  box-shadow: inset 0 0 0 1.5px rgba(212, 175, 55, .8), 0 10px 22px rgba(7, 39, 29, .28);
+}
+.easy-checklist {
+  list-style: none; margin: 14px 0 4px; padding: 0;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.easy-checklist li {
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 12px; border-radius: 12px; min-height: 48px;
+  border: 1.5px solid var(--border); background: var(--card);
+  font-weight: 600; color: var(--muted);
+  transition: border-color .15s ease, background .15s ease, color .15s ease;
+}
+.easy-check-icon {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: 28px; height: 28px; border-radius: 50%;
+  border: 1.5px solid var(--border); font-size: .95rem; line-height: 1;
+}
+.easy-checklist li.active {
+  color: var(--green-ink); border-color: var(--gold, #d4af37);
+  background: var(--mode-checked-bg);
+}
+.easy-checklist li.active .easy-check-icon {
+  border-color: var(--gold, #d4af37); color: var(--gold-deep, #a9861f);
+  animation: easy-pulse 1s ease-in-out infinite;
+}
+.easy-checklist li.done { color: var(--green-ink); }
+.easy-checklist li.done .easy-check-icon {
+  background: var(--green-2); border-color: var(--green-2); color: #fff;
+}
+.easy-checklist li.error {
+  color: var(--status-error-text); border-color: var(--danger);
+  background: var(--status-error-bg);
+}
+.easy-checklist li.error .easy-check-icon {
+  background: var(--danger); border-color: var(--danger); color: #fff;
+}
+@keyframes easy-pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.18); opacity: .65; }
+}
+.easy-error {
+  margin: 10px 0 0; padding: 12px 14px; border-radius: 12px;
+  background: var(--status-error-bg); color: var(--status-error-text);
+  font-weight: 600; overflow-wrap: anywhere;
+}
