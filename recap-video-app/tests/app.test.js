@@ -170,8 +170,8 @@ test("normalizeUtterances: clamp, merge tiny, split long, no overlap", () => {
 
 test("slotCharBudget: ~8 chars/sec, never into next speaker", () => {
   assert.equal(slotCharBudget(0, 4), 32);
-  assert.equal(slotCharBudget(10, 12.5), 20);
-  assert.equal(slotCharBudget(10, 10.2), 6); // floor
+  assert.equal(slotCharBudget(10, 12.5), 24); // floor: meaning needs room
+  assert.equal(slotCharBudget(10, 10.2), 24); // floor
 });
 
 test("parseGroqTranscript: verbose_json segments + unclear flags", () => {

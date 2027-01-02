@@ -24,7 +24,7 @@ const round2 = (n) => Math.round(n * 100) / 100;
 /** Character budget for a line that starts at `start` and must end by `limit`. */
 export function slotCharBudget(start, limit) {
   const seconds = Math.max(0.5, (Number(limit) || 0) - (Number(start) || 0));
-  return Math.max(6, Math.floor(seconds * CHARS_PER_SECOND));
+  return Math.max(24, Math.floor(seconds * CHARS_PER_SECOND));
 }
 
 /**
@@ -245,7 +245,7 @@ export function buildTranslationPrompt({ utterances, duration, rights = "unknown
     "",
     "EXACT MEANING RULE (critical): translate completely and faithfully — nothing omitted, nothing added, nothing summarized. Names, numbers, places, and who-did-what must stay exact. If an utterance is marked UNCLEAR-AUDIO, translate only the words given; do not invent the rest.",
     "NATURAL SPOKEN BURMESE RULE (critical): write how a real Burmese person would actually SAY it in that emotion and relationship — spoken style, not formal/written style. No word-for-word translation. Use natural particles (ပါ၊ နော်၊ ဟာ၊ လေ၊ တယ်/မယ် endings as fits), correct pronouns/register for the relationship and emotion (angry lines sound angry, sad lines sound sad, lovers/family/elders each with fitting tone), and idioms/slang become natural Burmese equivalents with the same meaning. Short replies stay short and natural (e.g. 'Yes.' → 'ဟုတ်တယ်' / 'အင်း' as fits). Clean correct Burmese spelling (Myanmar Unicode), no phonetic spelling (this is also the subtitle text).",
-    "EXACT TIMING RULE (critical): each translated line keeps its utterance number and starts at that utterance's exact start time. Burmese TTS speaks about 8 characters per second: each line MUST fit its maxChars budget (count every Burmese character). If the full meaning needs more room, use the silence after the utterance up to maxChars, but NEVER run into the next speaker's start. Prefer shorter natural phrasing over dropping meaning; before answering, count characters per line and rewrite any line over budget.",
+    "EXACT TIMING RULE (critical): each translated line keeps its utterance number and starts at that utterance's exact start time. Burmese TTS speaks about 8 characters per second: maxChars is a TARGET length for the slot. MEANING WINS OVER LENGTH: never truncate, drop, or distort meaning to fit maxChars — a complete natural translation slightly over budget (up to about 1.6x) is correct, a short wrong one is a failure. Use compact natural phrasing and the silence after the utterance first. Before answering, re-read each original next to your translation and fix any line where meaning was lost, changed, or made unnatural (e.g. a long sentence must not become a 3-word summary; terms of endearment, threats, jokes, and questions must keep their force).",
     "SPEAKER RULE: keep the same speaker label per utterance. If speaker is '?', infer consistent labels A/B/C from the frames and context. The speaker label is metadata only — never put it inside the Burmese text.",
     "SILENT GAPS: where there is a gap longer than 4 seconds with no dialogue, you may add ONE short narration line marked narration=true describing only visible action/emotion in the frames, timed inside the gap, at most 32 characters. Never talk over dialogue. Do not invent story facts.",
     partCount > 1
