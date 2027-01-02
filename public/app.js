@@ -335,6 +335,9 @@ function refreshButtons() {
   $("scriptCount").textContent = `စာလုံး ${$("scriptText").value.trim().length} လုံး`;
   $("alignBtn").disabled = state.alignBusy ||
     !(state.narrationBlob && $("scriptText").value.trim());
+  $("generateCaptionBtn").disabled =
+    captionBusy || !($("captionConsent").checked && $("scriptText").value.trim());
+  maybeRenderLineEditor();
   updateEasyPanel();
 }
 $("scriptConsent").addEventListener("change", refreshButtons);
