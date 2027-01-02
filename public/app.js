@@ -7,6 +7,7 @@ import {
   segmentCount, audioChunkRanges, splitSamples, frameCountForSegment, speechBounds,
   framesForChunk, snapSubtitlePos, fontFamilyFromFileName, isSupportedFontFile,
   parseTimedScript, stripTimedScript, timedSegmentCues,
+  formatScriptTime, parseScriptTime, buildTimedScript,
   createLatestToken, computeFraming, outputSizeForAspect, easyStepStates,
   FRAMING_ASPECTS, FRAMING_MODES,
 } from "./utils.js";
@@ -169,6 +170,9 @@ function applySegment(index) {
   const preview = $("videoPreview");
   if (preview.src) preview.currentTime = state.segmentStart;
   if (typeof refreshSpeedInfo === "function") refreshSpeedInfo();
+  $("generateCaptionBtn").disabled =
+    captionBusy || !($("captionConsent").checked && $("scriptText").value.trim());
+  maybeRenderLineEditor();
   updateEasyPanel();
 }
 function clearPartWork() {
@@ -336,6 +340,7 @@ function refreshButtons() {
 $("scriptConsent").addEventListener("change", refreshButtons);
 $("ttsConsent").addEventListener("change", refreshButtons);
 $("aiThumbnailConsent").addEventListener("change", refreshButtons);
+$("captionConsent").addEventListener("change", refreshButtons);
 // Auto-align opt-out: default ON, remembered on this phone.
 try {
   $("autoAlign").checked = localStorage.getItem("autoAlignSubtitles") !== "0";
@@ -470,6 +475,139 @@ $("copyScriptBtn").addEventListener("click", async () => {
   } catch {
     $("scriptText").select();
     showStatus("အလိုအလျောက် ကူးလို့မရလို့ စာသားကို ရွေးပေးထားပါတယ်။ ကိုယ်တိုင် ကူးပေးပါ။", "error");
+  }
+});
+
+// ---------- per-line script editor ----------
+// Rows mirror the timestamped script; applying rewrites the textarea.
+// Narration staleness needs no extra flag: currentCues()/export compare
+// the script against state.narrationScript, so any edit automatically
+// stops the old narration segments from being treated as current.
+let lineEditorRenderedFor = null;
+function lineRowElement(line) {
+  const row = document.createElement("div");
+  row.className = "line-row";
+  const time = document.createElement("input");
+  time.type = "text";
+  time.className = "line-time";
+  time.value = formatScriptTime(line.start);
+  time.inputMode = "numeric";
+  time.setAttribute("aria-label", "စမယ့် အချိန် မိနစ် စက္ကန့်");
+  const text = document.createElement("textarea");
+  text.className = "line-text";
+  text.rows = 2;
+  text.value = line.text;
+  text.setAttribute("aria-label", "စာကြောင်း စာသား");
+  const del = document.createElement("button");
+  del.type = "button";
+  del.className = "btn btn-small btn-ghost line-delete";
+  del.textContent = "ဖျက်";
+  del.setAttribute("aria-label", "ဒီစာကြောင်း ဖျက်မယ်");
+  del.addEventListener("click", () => row.remove());
+  row.append(time, text, del);
+  return row;
+}
+function maybeRenderLineEditor() {
+  const script = $("scriptText").value.trim();
+  if (script === lineEditorRenderedFor) return;
+  lineEditorRenderedFor = script;
+  const lines = parseTimedScript(script);
+  $("lineEditorWrap").hidden = !lines;
+  const rows = $("lineEditorRows");
+  rows.replaceChildren();
+  if (lines) for (const line of lines) rows.appendChild(lineRowElement(line));
+}
+$("addLineBtn").addEventListener("click", () => {
+  const rows = [...$("lineEditorRows").querySelectorAll(".line-row")];
+  const lastTime = rows.length
+    ? parseScriptTime(rows[rows.length - 1].querySelector(".line-time").value) ?? 0
+    : 0;
+  const row = lineRowElement({ start: lastTime + 5, text: "" });
+  $("lineEditorRows").appendChild(row);
+  row.querySelector(".line-text").focus();
+});
+$("applyLinesBtn").addEventListener("click", () => {
+  const lines = [];
+  for (const row of $("lineEditorRows").querySelectorAll(".line-row")) {
+    const timeText = row.querySelector(".line-time").value;
+    const text = row.querySelector(".line-text").value.trim();
+    if (!text) continue;
+    const start = parseScriptTime(timeText);
+    if (start === null) {
+      $("lineEditorNote").textContent =
+        `အချိန် "${timeText}" ပုံစံ မမှန်ပါဘူး။ 0:07 လို မိနစ်:စက္ကန့် ပုံစံ ရေးပေးပါ။`;
+      return;
+    }
+    lines.push({ start, text });
+  }
+  if (lines.length < 2) {
+    $("lineEditorNote").textContent = "စာကြောင်း အနည်းဆုံး ၂ ကြောင်း ရှိရပါမယ်။";
+    return;
+  }
+  const hadNarration = Boolean(state.narrationBlob);
+  $("scriptText").value = buildTimedScript(lines);
+  lineEditorRenderedFor = null; // re-render rows from the applied script
+  $("scriptText").dispatchEvent(new Event("input", { bubbles: true }));
+  const stale = hadNarration && state.narrationScript !== $("scriptText").value.trim();
+  $("lineEditorNote").textContent = stale
+    ? "စာသား ပြင်ပြီးပါပြီ။ အသံက စာသားဟောင်းနဲ့ ထုတ်ထားတာမို့ အဆင့် ၃ မှာ အသံ ပြန်ထုတ်ပေးပါ။"
+    : "စာသား ပြင်ပြီးပါပြီ။";
+  showStatus("စာကြောင်းလိုက် ပြင်ထားတာကို စာသားထဲ ထည့်ပြီးပါပြီ။", "ok");
+});
+
+// ---------- caption / title generator ----------
+let captionBusy = false;
+async function copyText(text, okMessage) {
+  try {
+    await navigator.clipboard.writeText(text);
+    showStatus(okMessage, "ok");
+  } catch {
+    showStatus("အလိုအလျောက် ကူးလို့မရပါဘူး။ စာသားကို ဖိနှိပ်ပြီး ကိုယ်တိုင် ကူးပေးပါ။", "error");
+  }
+}
+$("copyOwnCaptionBtn").addEventListener("click", () => {
+  const text = $("ownCaption").value.trim();
+  if (!text) { showStatus("ကိုယ်ပိုင် caption မရေးရသေးပါဘူး။", "error"); return; }
+  copyText(text, "ကိုယ်ပိုင် caption ကို ကူးပြီးပါပြီ။");
+});
+$("generateCaptionBtn").addEventListener("click", async () => {
+  const script = $("scriptText").value.trim();
+  if (!script || captionBusy) return;
+  captionBusy = true;
+  const btn = $("generateCaptionBtn");
+  btn.textContent = "Caption ထုတ်နေပါတယ်… ခဏစောင့်ပါ";
+  refreshButtons();
+  try {
+    const response = await fetch("/api/caption", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ consent: true, script: script.slice(0, 4000) }),
+    });
+    const data = await response.json().catch(() => null);
+    if (!response.ok || !data?.captions?.length) {
+      throw new Error(data?.error || "Caption မထုတ်ပေးနိုင်ခဲ့ပါဘူး။ ထပ်စမ်းကြည့်ပါ။");
+    }
+    const wrap = $("captionOptions");
+    wrap.replaceChildren();
+    for (const caption of data.captions) {
+      const option = document.createElement("button");
+      option.type = "button";
+      option.className = "btn btn-ghost caption-option";
+      option.textContent = caption;
+      option.addEventListener("click", () => {
+        $("ownCaption").value = caption;
+        copyText(caption, "Caption ကို ကူးပြီးပါပြီ။");
+      });
+      wrap.appendChild(option);
+    }
+    $("captionOptionsWrap").hidden = false;
+    showStatus("Caption ၃ ခု ရပါပြီ။ ကြိုက်တာကို နှိပ်ရင် ကူးပေးပါမယ်။", "ok");
+  } catch (err) {
+    showStatus(err.message || "Caption ထုတ်တာ အဆင်မပြေဖြစ်သွားပါတယ်။", "error");
+  } finally {
+    captionBusy = false;
+    btn.textContent = "AI နဲ့ caption ထုတ်မယ်";
+    refreshButtons();
   }
 });
 

@@ -186,6 +186,17 @@
     </div>
     <p class="info">အသံကို အလိုအလျောက် မထုတ်ပါဘူး။ စာသားကို အရင် စစ်ပြီးမှ နောက်အဆင့်မှာ ကိုယ်တိုင် နှိပ်ထုတ်ရမှာပါ။</p>
 
+    <div id="lineEditorWrap" class="line-editor" hidden>
+      <h3>စာကြောင်းလိုက် ပြင်မယ်</h3>
+      <p class="info">အချိန်နဲ့ စာသားကို တစ်ကြောင်းချင်း ပြင်နိုင်ပါတယ်။ ပြင်ပြီးရင် “စာသားထဲ ထည့်မယ်” ကို နှိပ်ပါ။ အသံ ထုတ်ပြီးသားဆိုရင် အသံ ပြန်ထုတ်ရပါမယ်။</p>
+      <div id="lineEditorRows"></div>
+      <div class="row-between">
+        <button type="button" id="addLineBtn" class="btn btn-small btn-ghost">+ စာကြောင်း ထပ်ထည့်မယ်</button>
+        <button type="button" id="applyLinesBtn" class="btn btn-small btn-primary">စာသားထဲ ထည့်မယ်</button>
+      </div>
+      <p class="info" id="lineEditorNote" aria-live="polite"></p>
+    </div>
+
     <div class="nav-row">
       <button type="button" class="btn btn-ghost" data-back="1">← နောက်ပြန်</button>
       <button type="button" id="toStep3Btn" class="btn btn-primary" disabled>ရှေ့ဆက်မယ် →</button>
@@ -452,6 +463,25 @@
       <button type="button" id="downloadNarrationBtn2" class="btn btn-ghost btn-block">အသံဖိုင် ဒေါင်းလုဒ်လုပ်မယ်</button>
       <button type="button" id="downloadSrtBtn2" class="btn btn-ghost btn-block">SRT စာတန်းထိုး ဒေါင်းလုဒ်လုပ်မယ်</button>
       <button type="button" id="retryExportBtn" class="btn btn-ghost btn-block">ဗီဒီယို ထပ်ထုတ်မယ်</button>
+    </div>
+
+    <h3>Caption / ခေါင်းစဉ်</h3>
+    <div class="caption-box">
+      <label class="field-label" for="ownCaption">ကိုယ်ပိုင် caption ရေးမယ်</label>
+      <textarea id="ownCaption" rows="2" placeholder="TikTok တင်တဲ့အခါ သုံးမယ့် caption ကို ဒီမှာ ရေးနိုင်ပါတယ်"></textarea>
+      <button type="button" id="copyOwnCaptionBtn" class="btn btn-ghost btn-block">ကိုယ်ပိုင် caption ကူးမယ်</button>
+      <div class="notice">
+        <p>AI နဲ့ ထုတ်ရင် လက်ရှိ စာသားကိုပဲ Gemini AI ဆီ ပို့ပြီး caption ၃ ခု ထုတ်ခိုင်းမှာပါ။</p>
+        <label class="check-row">
+          <input type="checkbox" id="captionConsent">
+          <span>နားလည်ပါတယ်၊ စာသားကို Gemini AI ဆီ ပို့ခွင့်ပြုပါတယ်</span>
+        </label>
+      </div>
+      <button type="button" id="generateCaptionBtn" class="btn btn-primary btn-block" disabled>AI နဲ့ caption ထုတ်မယ်</button>
+      <div id="captionOptionsWrap" hidden>
+        <p class="field-label">AI caption များ — နှိပ်ရင် ကူးပေးပါမယ်</p>
+        <div id="captionOptions" class="caption-options"></div>
+      </div>
     </div>
 
     <h3>Thumbnail ထုတ်မယ်</h3>

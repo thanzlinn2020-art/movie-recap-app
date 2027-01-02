@@ -10,6 +10,13 @@ const AUDIO_MIME = new Set(["audio/wav", "audio/x-wav", "audio/mpeg", "audio/mp4
 
 const MAX_TRANSCRIPT_CHARS = 40000;
 
+const SUMMARY_STYLE = [
+  "CRITICAL — write real narration, not captions: EVERY line must be one COMPLETE Burmese sentence with a subject and a finished verb (ending like တယ်, ပါတယ်, လိုက်တယ်, သွားတယ် or ခဲ့တယ်), telling what happens next in the story.",
+  "NEVER output sentence fragments or picture labels. Bad: 'မျက်နှာပေါ် ဖယောင်းသုတ်နေစဉ်' or 'ဆောင်းရာသီဝတ်စုံဝတ်ထားသူ'. Good: 'အမေက သမီးလေးရဲ့ မျက်နှာမှာ ဖယောင်းတွေ သုတ်ပေးလိုက်တယ်'.",
+  "Connect the lines into one flowing story with words like ပြီးတော့, အဲဒီအခါ, ဒါပေမယ့်, နောက်ဆုံးမှာ. Make the first line a hook that makes viewers keep watching, and end the segment on a moment that makes them want the next part.",
+  "Use NO punctuation marks at all in the lines: no ။, no commas, no ? and no !. The lines become subtitles, so punctuation only gets in the way.",
+];
+
 const PROMPTS = {
   translate: [
     "You are a professional subtitle translator.",
@@ -27,6 +34,7 @@ const PROMPTS = {
     "The frames are in chronological order and each is labelled with its time from the segment start. Narrate strictly in that order: each line must describe the people and action on screen at that point in the clip, covering the beginning, middle and end evenly.",
     "Never mention an event, place or character before they appear, and never move something that happens later to an earlier line. The narration is played over the video in sequence, so a line that describes a later scene while an earlier scene is showing is wrong.",
     "Refer to each character consistently by their visible appearance (for example clothing or hair) so the viewer can tell who is who. Do NOT invent character names, relationships, places, motives, or events that are not observable. If something is unclear, describe only what is visible.",
+    ...SUMMARY_STYLE,
     "Length is critical for sync: the narration is spoken at 1.3x speed over the video. Each line must be at most 45 Burmese characters so it finishes before the next timestamp, and the whole script must be short enough to finish within the segment. Prefer fewer, shorter lines over covering every detail.",
     "Output ONLY the Burmese narration in Myanmar Unicode script. Prefix EVERY line with the time that line should start playing, like [0:00] or [1:23], matched to the frame timestamps so the line describes the scene on screen at that moment. One short line per timestamp, a new timestamp every 4 to 8 seconds, covering the whole segment. Never output Georgian, Russian, English or any other language or script. No markdown, no headings, no explanations.",
   ].join("\n"),
@@ -49,6 +57,7 @@ const TRANSCRIPT_PROMPTS = {
     "The frames are in chronological order and each is labelled with its time from the segment start, and the transcript follows the dialogue order. Narrate strictly in that order: each line must describe the people and action on screen at that point in the clip, covering the beginning, middle and end evenly.",
     "Never mention an event, place or character before they appear, and never move dialogue or an event that happens later to an earlier line. The narration is played over the video in sequence, so a line that describes a later scene while an earlier scene is showing is wrong.",
     "Refer to each character consistently by their visible appearance (for example clothing or hair) so the viewer can tell who is who. Do NOT invent character names, relationships, places, motives, or events that are not in the transcript or frames.",
+    ...SUMMARY_STYLE,
     "Length is critical for sync: the narration is spoken at 1.3x speed over the video. Each line must be at most 45 Burmese characters so it finishes before the next timestamp, and the whole script must be short enough to finish within the segment. Prefer fewer, shorter lines over covering every detail.",
     "Output ONLY the Burmese narration in Myanmar Unicode script. Prefix EVERY line with the time that line should start playing, like [0:00] or [1:23], matched to the frame timestamps so the line describes the scene on screen at that moment. One short line per timestamp, a new timestamp every 4 to 8 seconds, covering the whole segment. Never output Georgian, Russian, English or any other language or script. No markdown, no headings, no explanations.",
   ].join("\n"),
@@ -200,6 +209,11 @@ export default async function handler(req, res) {
     }
     if (!script) {
       return sendError(res, 502, "AI က စာသား မထုတ်ပေးနိုင်ခဲ့ပါဘူး။ ထပ်စမ်းကြည့်ပါ။");
+    }
+    if (mode === "summary") {
+      // Subtitles carry no punctuation (user preference); enforce it even
+      // when the model ignores the prompt.
+      script = script.replace(/[။,!?]/g, "");
     }
     if (!isMostlyMyanmar(script)) {
       return sendError(

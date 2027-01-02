@@ -530,7 +530,7 @@ test("script handler labels frames with timestamps and asks for chronological na
     sentBody = JSON.parse(opts.body);
     return {
       ok: true, status: 200,
-      json: async () => ({ steps: [{ content: [{ type: "text", text: "မြန်မာ ဇာတ်လမ်းပြော စာသား ဖြစ်ပါတယ်" }] }] }),
+      json: async () => ({ steps: [{ content: [{ type: "text", text: "[0:00] မြန်မာ ဇာတ်လမ်းပြော စာသား ဖြစ်ပါတယ်။" }] }] }),
     };
   };
   try {
@@ -554,9 +554,14 @@ test("script handler labels frames with timestamps and asks for chronological na
     assert.ok(texts.some((t) => t.includes("[Frame at 2:05")));
     assert.ok(texts[0].includes("chronological order"));
     assert.ok(texts[0].includes("Never mention an event"));
+    assert.ok(texts[0].includes("COMPLETE Burmese sentence"));
+    assert.ok(texts[0].includes("NEVER output sentence fragments"));
+    assert.ok(texts[0].includes("NO punctuation marks"));
     // Frame labels sit immediately before their images.
     const labelIdx = content.findIndex((c) => c.text?.includes("[Frame at 2:05"));
     assert.equal(content[labelIdx + 1].type, "image");
+    // Summary subtitles carry no punctuation, enforced server-side.
+    assert.equal(JSON.parse(res.body).script, "[0:00] မြန်မာ ဇာတ်လမ်းပြော စာသား ဖြစ်ပါတယ်");
   } finally {
     globalThis.fetch = oldFetch;
     if (oldKey === undefined) delete process.env.GEMINI_API_KEY;
@@ -596,6 +601,67 @@ test("script handler retries when Gemini answers in the wrong language", async (
     assert.equal(res.statusCode, 200);
     assert.equal(calls, 2);
     assert.match(JSON.parse(res.body).script, /မြန်မာ/);
+  } finally {
+    globalThis.fetch = oldFetch;
+    if (oldKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = oldKey;
+  }
+});
+
+
+import captionHandler, { parseCaptions } from "../api/caption.js";
+
+test("parseCaptions cleans numbering and caps at 3 options", () => {
+  assert.deepEqual(
+    parseCaptions("1. ပထမ caption #fyp\n- ဒုတိယ caption #ဇာတ်လမ်း\n\nတတိယ caption\nစတုတ္ထ"),
+    ["ပထမ caption #fyp", "ဒုတိယ caption #ဇာတ်လမ်း", "တတိယ caption"],
+  );
+  assert.deepEqual(parseCaptions(""), []);
+});
+
+test("caption handler requires consent and script", async () => {
+  for (const body of [{ script: "ဇာတ်လမ်း" }, { consent: true }, { consent: true, script: "  " }]) {
+    const res = mockRes();
+    await captionHandler({ method: "POST", body }, res);
+    assert.equal(res.statusCode, 400);
+  }
+});
+
+test("caption handler returns 3 Burmese options and retries wrong language", async () => {
+  const oldFetch = globalThis.fetch;
+  const oldKey = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = "test-key";
+  const answers = [
+    "გვინ ჭრალაბ შიგსაბგეა ჭკუდლს",
+    "သမီးလေးကို ဘာလို့ ဝအောင် လုပ်ခဲ့တာလဲ #ဇာတ်လမ်း #movierecap #fyp\n" +
+    "ရွှေတွေ ဝှက်ထားတဲ့ လျှို့ဝှက်ချက် #ဇာတ်လမ်း #fyp\n" +
+    "တံငါသည်နဲ့ တွေ့တဲ့အခါ ဘာဖြစ်သွားမလဲ #movierecap #fyp",
+  ];
+  let calls = 0;
+  let sentBody = null;
+  globalThis.fetch = async (url, opts) => {
+    sentBody = JSON.parse(opts.body);
+    return {
+      ok: true, status: 200,
+      json: async () => ({
+        steps: [{ content: [{ type: "text", text: answers[calls++] }] }],
+      }),
+    };
+  };
+  try {
+    const res = mockRes();
+    await captionHandler({
+      method: "POST",
+      body: { consent: true, script: "[0:00] အမေက ဖယောင်းကျိုနေပါတယ်\n[0:05] သမီးလေး ဝလာပါတယ်" },
+    }, res);
+    assert.equal(res.statusCode, 200);
+    assert.equal(calls, 2);
+    const { captions } = JSON.parse(res.body);
+    assert.equal(captions.length, 3);
+    assert.match(captions[0], /#fyp/);
+    // Timestamps are stripped before the script is sent.
+    const sentText = sentBody.input[0].content[1].text;
+    assert.doesNotMatch(sentText, /\[0:00\]/);
   } finally {
     globalThis.fetch = oldFetch;
     if (oldKey === undefined) delete process.env.GEMINI_API_KEY;

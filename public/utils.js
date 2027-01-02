@@ -968,3 +968,44 @@ export function easyStepStates(total, activeIndex, failedIndex = -1) {
     return "waiting";
   });
 }
+
+/** Seconds -> "m:ss" (with .d when there is a tenth), for script lines. */
+export function formatScriptTime(seconds) {
+  const total = Math.max(0, Number(seconds) || 0);
+  const m = Math.floor(total / 60);
+  const sec = total - m * 60;
+  const whole = Math.floor(sec);
+  const tenth = Math.round((sec - whole) * 10);
+  const secText = tenth > 0
+    ? `${String(whole).padStart(2, "0")}.${tenth}`
+    : String(whole).padStart(2, "0");
+  return `${m}:${secText}`;
+}
+
+/** "m:ss" / "m:ss.d" -> seconds, or null when unparseable. */
+export function parseScriptTime(text) {
+  const m = String(text || "").trim().match(/^(\d{1,3}):([0-5]\d)(?:\.(\d))?$/);
+  if (!m) return null;
+  return Number(m[1]) * 60 + Number(m[2]) + (m[3] ? Number(m[3]) / 10 : 0);
+}
+
+/**
+ * Build a timestamped script from edited lines [{ start, text }]:
+ * blank lines dropped, sorted by start, and times nudged so they are
+ * strictly increasing (parseTimedScript rejects equal/out-of-order).
+ */
+export function buildTimedScript(lines) {
+  const clean = (Array.isArray(lines) ? lines : [])
+    .map((l) => ({
+      start: Math.max(0, Number(l?.start) || 0),
+      text: String(l?.text || "").trim(),
+    }))
+    .filter((l) => l.text)
+    .sort((a, b) => a.start - b.start);
+  let prev = -Infinity;
+  return clean.map((l) => {
+    const start = Math.max(l.start, prev + 0.1);
+    prev = start;
+    return `[${formatScriptTime(start)}] ${l.text}`;
+  }).join("\n");
+}

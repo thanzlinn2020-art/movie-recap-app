@@ -295,6 +295,7 @@ import {
   cueTimelineFromChunks, scaleCues, applyCueOffset,
   alignCuesToWords, buildSrtFromCues, normalizeAlignChars, speechBounds,
   parseTimedScript, stripTimedScript, timedSegmentCues,
+  formatScriptTime, parseScriptTime, buildTimedScript,
 } from "../public/utils.js";
 
 test("cueTimelineFromChunks anchors cues to real chunk durations", () => {
@@ -552,4 +553,20 @@ test("easyStepStates drives the one-tap Generate checklist", () => {
   assert.deepEqual(easyStepStates(4, 4), ["done", "done", "done", "done"]);
   assert.deepEqual(easyStepStates(4, 1, 1), ["done", "error", "waiting", "waiting"]);
   assert.deepEqual(easyStepStates(0, 0), []);
+});
+
+test("buildTimedScript sorts edited lines and keeps times increasing", () => {
+  assert.equal(formatScriptTime(7), "0:07");
+  assert.equal(formatScriptTime(83.5), "1:23.5");
+  assert.equal(parseScriptTime("1:23"), 83);
+  assert.equal(parseScriptTime("0:07.5"), 7.5);
+  assert.equal(parseScriptTime("abc"), null);
+  const built = buildTimedScript([
+    { start: 10, text: "ဒုတိယ" },
+    { start: 0, text: "ပထမ" },
+    { start: 10, text: "တတိယ" },
+    { start: 20, text: "  " },
+  ]);
+  assert.equal(built, "[0:00] ပထမ\n[0:10] ဒုတိယ\n[0:10.1] တတိယ");
+  assert.ok(parseTimedScript(built));
 });
