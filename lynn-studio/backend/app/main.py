@@ -55,6 +55,10 @@ ALLOWED_EXT = {".mp4",".mov",".mkv",".avi",".webm"}
 MAX_BYTES = int(os.environ.get("MAX_UPLOAD_MB","2048")) * 1024 * 1024
 ID_RE = re.compile(r"^[a-f0-9]{12}$")
 JOBS = {}  # job_id -> dict (in-memory; project.json persists results)
+# Render free tier has ~512 MB RAM: two FFmpeg renders at once OOM-kill the
+# whole service (seen 2027-01-02 11:59 & 12:46 Yangon, projects lost).
+# Serialize heavy jobs so retries queue instead of crashing the server.
+JOB_LOCK = threading.Lock()
 
 def now(): return datetime.now(timezone.utc).isoformat()
 def pdir(pid):
@@ -78,20 +82,25 @@ def run_job(pid, kind, fn):
            "message":"Queued","created_at":now(),"updated_at":now(),"_proc":{}}
     JOBS[jid] = job
     def work():
-        job.update(status="processing", message="Processing", updated_at=now())
-        try:
-            fn(job)
-            if job["status"] != "cancelled":
-                job.update(status="completed", progress=100, message=job["message"] if job["message"].startswith("ပြီးပါပြီ") else "Complete", updated_at=now())
-        except Exception as e:
+        if JOB_LOCK.locked():
+            job.update(message="အရင်အလုပ် ပြီးအောင် စောင့်နေပါတယ်", updated_at=now())
+        with JOB_LOCK:
             if job["status"] == "cancelled":
-                job.update(message="Cancelled", updated_at=now())
-            else:
-                log.exception("job %s failed", kind)
-                job.update(status="failed", message=str(e), updated_at=now())
-                try:
-                    p = load(pid); p["status"] = "Failed"; p["last_error"] = f"{kind}: {e}"; save(p)
-                except Exception: pass
+                return
+            job.update(status="processing", message="Processing", updated_at=now())
+            try:
+                fn(job)
+                if job["status"] != "cancelled":
+                    job.update(status="completed", progress=100, message=job["message"] if job["message"].startswith("ပြီးပါပြီ") else "Complete", updated_at=now())
+            except Exception as e:
+                if job["status"] == "cancelled":
+                    job.update(message="Cancelled", updated_at=now())
+                else:
+                    log.exception("job %s failed", kind)
+                    job.update(status="failed", message=str(e), updated_at=now())
+                    try:
+                        p = load(pid); p["status"] = "Failed"; p["last_error"] = f"{kind}: {e}"; save(p)
+                    except Exception: pass
     threading.Thread(target=work, daemon=True).start()
     return {k:v for k,v in job.items() if not k.startswith("_")}
 

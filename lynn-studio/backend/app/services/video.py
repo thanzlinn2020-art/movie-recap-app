@@ -64,7 +64,10 @@ def render_final_video(src, dst, *, voice=None, bgm=None, srt=None, width=720, h
     """Render H.264+AAC MP4 with burned subtitles and mixed audio."""
     info = probe_video(src); dur = info["duration"]
     if trim_end: dur = min(dur, trim_end) - trim_start
-    args = ["ffmpeg","-y","-ss",str(trim_start)]
+    # Low-memory render for Render free tier (~512 MB): cap decode/filter/
+    # encoder threads so x264 frame buffers cannot OOM-kill the service.
+    args = ["ffmpeg","-y","-threads","2","-filter_threads","2",
+            "-filter_complex_threads","2","-ss",str(trim_start)]
     if trim_end: args += ["-to",str(trim_end)]
     args += ["-i",src]
     idx = 1; voice_i = bgm_i = None
@@ -92,6 +95,7 @@ def render_final_video(src, dst, *, voice=None, bgm=None, srt=None, width=720, h
         fc.append("anullsrc=channel_layout=stereo:sample_rate=44100[a]")
     args += ["-filter_complex",";".join(fc),"-map","[v]","-map","[a]",
              "-t",str(max(0.1,dur)),"-c:v","libx264","-preset","ultrafast","-crf","23",
+             "-x264-params","threads=2:lookahead-threads=1:rc-lookahead=10:sync-lookahead=0:ref=1:bframes=0",
              "-c:a","aac","-b:a","160k","-movflags","+faststart","-progress","pipe:2",dst]
     # stream progress
     try:
