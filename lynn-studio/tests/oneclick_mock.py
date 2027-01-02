@@ -1,0 +1,69 @@
+"""One Click pipeline test with mocked AI/TTS (no keys, no network).
+
+Groq raises 403 -> Gemini-audio fallback script -> fake voice (sine mp3)
+-> subtitles -> real FFmpeg render. Asserts export.mp4 720x1280 + Exported.
+Run: .venv/bin/python tests/oneclick_mock.py
+"""
+import shutil, subprocess, sys, time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+from app import main
+from app.services import ai
+
+# --- mocks ---
+def groq_403(path):
+    raise ai.AIError("Transcription error (403). Check GROQ_API_KEY/quota and retry.")
+ai.transcribe_groq = groq_403
+ai.recap_from_audio = lambda path: (
+    "ဒီဇာတ်လမ်းက အစမှာတင် စိတ်ဝင်စားဖို့ ကောင်းနေပါတယ်\n"
+    "မိန်းကလေးတစ်ယောက်က အမှန်တရားကို ရှာဖွေနေပါတယ်\n"
+    "နောက်ဆုံးမှာ သူမ အောင်မြင်သွားပါတယ်")
+
+class FakeTTS:
+    def synthesize(self, text, voice, speed, out_path):
+        subprocess.run(["ffmpeg", "-y", "-f", "lavfi", "-i",
+                        "sine=frequency=440:duration=4", "-b:a", "64k", out_path],
+                       check=True, capture_output=True)
+        return out_path
+main.tts.get_provider = lambda name="edge": FakeTTS()
+
+# --- project with a generated 6s sample video (with audio) ---
+proj = main.create_project(main.ProjectIn(name="oneclick-mock-test"))
+pid = proj["id"]
+try:
+    src = main.pdir(pid) / "source.mp4"
+    subprocess.run(["ffmpeg", "-y", "-f", "lavfi", "-i",
+                    "testsrc=size=720x1280:rate=30:duration=6",
+                    "-f", "lavfi", "-i", "sine=frequency=220:duration=6",
+                    "-shortest", "-c:v", "libx264", "-c:a", "aac", str(src)],
+                   check=True, capture_output=True)
+    p = main.load(pid)
+    p.update(video_file="source.mp4",
+             video_info=main.video.probe_video(str(src)), status="Ready")
+    main.save(p)
+
+    job = main.oneclick(pid, main.OneClickIn(voice="Thiha", speed=1.3))
+    for _ in range(120):
+        j = main.JOBS[job["job_id"]]
+        if j["status"] in ("completed", "failed", "cancelled"):
+            break
+        time.sleep(0.5)
+    print("job:", j["status"], j["progress"], j["message"])
+    assert j["status"] == "completed", j["message"]
+
+    p = main.load(pid)
+    assert p["status"] == "Exported", p["status"]
+    assert "မိန်းကလေး" in p["script"]
+    assert len(p["subtitles"]) == 3, p["subtitles"]
+    export = main.pdir(pid) / "export.mp4"
+    assert export.exists() and export.stat().st_size > 0
+    info = main.video.probe_video(str(export))
+    print("export:", info["width"], "x", info["height"],
+          round(info["duration"], 1), "s", export.stat().st_size, "bytes")
+    assert (info["width"], info["height"]) == (720, 1280)
+    assert info["duration"] <= 4.6, "trimmed to narration length"
+    print("ONECLICK MOCK TEST PASSED")
+finally:
+    shutil.rmtree(main.pdir(pid), ignore_errors=True)
+    (main.STORAGE / "exports" / f"{pid}.mp4").unlink(missing_ok=True)

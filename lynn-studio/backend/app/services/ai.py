@@ -1,5 +1,5 @@
 """AI services: Gemini recap + Groq transcription. Keys from env only."""
-import os, re, json, urllib.request, urllib.error
+import base64, os, re, json, urllib.request, urllib.error
 
 class AIError(Exception): pass
 
@@ -16,11 +16,12 @@ def _post_json(url, payload, headers, timeout=120):
     except Exception as e:
         raise AIError(f"AI service unreachable: {e.__class__.__name__}. Check internet and retry.")
 
-def gemini_text(prompt):
+def _gemini_parts(parts, timeout=180):
+    """Shared Gemini generateContent call with model fallbacks. parts = API parts list."""
     key = os.environ.get("GEMINI_API_KEY","").strip()
     if not key:
-        raise AIError("GEMINI_API_KEY မထည့်ရသေးပါ။ .env မှာ ထည့်ပါ၊ ဒါမှမဟုတ် script ကို ကိုယ်တိုင် ရေးထည့်ပါ။ "
-                      "(GEMINI_API_KEY not set — add it to .env or write the script manually.)")
+        raise AIError("GEMINI_API_KEY မထည့်ရသေးပါ။ Render Environment မှာ GEMINI_API_KEY ထည့်ပေးပါ။ "
+                      "(GEMINI_API_KEY not set.)")
     models = [os.environ.get("GEMINI_MODEL","gemini-3.6-flash"),
               "gemini-3.5-flash-lite","gemini-3.1-flash-lite","gemini-2.5-flash"]
     data = None; last = None
@@ -28,7 +29,7 @@ def gemini_text(prompt):
         try:
             data = _post_json(
                 f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                {"contents":[{"parts":[{"text":prompt}]}]}, {"x-goog-api-key":key})
+                {"contents":[{"parts":parts}]}, {"x-goog-api-key":key}, timeout=timeout)
             break
         except AIError as e:
             last = e
@@ -38,6 +39,9 @@ def gemini_text(prompt):
         return data["candidates"][0]["content"]["parts"][0]["text"].strip()
     except Exception:
         raise AIError("AI returned no text. Please retry.")
+
+def gemini_text(prompt):
+    return _gemini_parts([{"text":prompt}])
 
 def clean_narration(text):
     text = re.sub(r"[။,!?၊]", "", text)          # user rule: no punctuation in narration
@@ -76,6 +80,32 @@ Output ONLY the Burmese narration lines."""
     myanmar = len(re.findall(r"[\u1000-\u109F]", out))
     if myanmar < 20:
         raise AIError("AI answered in the wrong language. Please retry.")
+    return out
+
+
+def recap_from_audio(audio_path):
+    """Fallback when Groq fails: Gemini listens to the audio and writes the recap directly."""
+    with open(audio_path, "rb") as f:
+        audio = f.read()
+    if len(audio) > 18 * 1024 * 1024:
+        raise AIError("အသံဖိုင် ကြီးလွန်းပါတယ်။ video တိုတို ဖြတ်ပြီး ထပ်စမ်းပါ။ (Audio too large for Gemini.)")
+    prompt = """Listen to this movie audio carefully, in chronological order, and write a Burmese movie-recap narration script from what actually happens in it.
+Rules:
+- Myanmar Unicode only. Never Zawgyi, never English, never another script.
+- Natural spoken Burmese like a real recap narrator, NOT textbook/formal, NOT word-for-word translation.
+- Every line is ONE complete sentence (subject + finished verb ending), engaging, cinematic, easy to understand.
+- Strong hook in the first line so viewers keep watching. Follow the story in order: beginning, middle, end.
+- Keep characters, key events, relationships, cause/effect and twists that you can hear.
+- Do NOT invent events, names, places or dialogue that are not supported by the audio. If something is unclear, skip it rather than guessing.
+- NO punctuation marks at all: no ။ , ? ! — one sentence per line, no timestamps, no headings, no markdown.
+Output ONLY the Burmese narration lines."""
+    parts = [{"text": prompt},
+             {"inlineData": {"mimeType": "audio/mpeg",
+                             "data": base64.b64encode(audio).decode()}}]
+    out = clean_narration(_gemini_parts(parts, timeout=300))
+    myanmar = len(re.findall(r"[\u1000-\u109F]", out))
+    if myanmar < 20:
+        raise AIError("AI က မြန်မာလို မဖြေပါ။ ထပ်စမ်းကြည့်ပါ။ (AI answered in the wrong language.)")
     return out
 
 def transcribe_groq(audio_path):

@@ -33,12 +33,17 @@ def probe_video(path):
       "video_codec":v.get("codec_name"),"audio_codec":a.get("codec_name") if a else None,
       "aspect_ratio":f"{w}:{h}" if w and h else None}
 
+def probe_duration(path):
+    """Duration of any media file (audio or video)."""
+    out, _ = _run(["ffprobe","-v","error","-print_format","json","-show_format",path], timeout=120)
+    return float(json.loads(out).get("format",{}).get("duration",0) or 0)
+
 def extract_audio(src, dst):
     _run(["ffmpeg","-y","-i",src,"-vn","-ac","1","-ar","16000",dst]); return dst
 
-def extract_audio_mp3(src, dst):
-    # Small upload for Whisper: 16 kHz mono MP3 32 kbps (~0.24 MB/min)
-    _run(["ffmpeg","-y","-i",src,"-vn","-ac","1","-ar","16000","-b:a","32k",dst]); return dst
+def extract_audio_mp3(src, dst, bitrate="32k"):
+    # Small upload for Whisper/Gemini: 16 kHz mono MP3 (~0.24 MB/min at 32k)
+    _run(["ffmpeg","-y","-i",src,"-vn","-ac","1","-ar","16000","-b:a",bitrate,dst]); return dst
 
 def make_thumbnail(src, dst, at=1.0):
     try: _run(["ffmpeg","-y","-ss",str(at),"-i",src,"-frames:v","1","-vf","scale=480:-2",dst], timeout=120)

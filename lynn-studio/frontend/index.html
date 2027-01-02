@@ -12,10 +12,41 @@
   <div id="health" class="health"></div>
 </aside>
 <main>
-  <header><h1 id="pageTitle">Dashboard</h1><div id="projectName" class="muted"></div></header>
+  <header><h1 id="pageTitle">One Click Recap</h1><div id="projectName" class="muted"></div></header>
   <div id="toast" hidden></div>
 
-  <section data-page="Dashboard">
+
+  <section data-page="One Click">
+    <div class="ocPanel">
+      <div class="ocTitle">🎬 One Click Recap</div>
+      <p class="muted ocSub">Video ရွေးပြီး ခလုတ်တစ်ချက်နှိပ်ရုံပါပဲရှင်။ Script၊ အသံ၊ စာတန်းထိုး၊ video အကုန် အလိုအလျောက် ထုတ်ပေးပါမယ်ရှင်။</p>
+      <label class="ocFileBtn">📁 Video ရွေးမယ်
+        <input type="file" id="ocFile" hidden accept=".mp4,.mov,.mkv,.avi,.webm,video/*"></label>
+      <div id="ocFileName" class="muted ocFileName">Video မရွေးရသေးပါ</div>
+      <div class="row ocVoiceRow"><label>အသံ
+        <select id="ocVoice"><option>Thiha</option><option>Nilar</option></select></label></div>
+      <button class="primary ocBigBtn" id="ocBtn">🎬 One Click Recap ထုတ်မယ်</button>
+      <div id="ocUploadWrap" hidden>
+        <div class="muted">Video တင်နေပါတယ်… <span id="ocUploadPct">0%</span></div>
+        <progress id="ocUploadBar" max="100" value="0"></progress></div>
+      <ol id="ocSteps" class="ocSteps" hidden>
+        <li data-step="0">အသံခွဲနေပါတယ်</li>
+        <li data-step="1">ဇာတ်လမ်း နားထောင်ပြီး script ရေးနေပါတယ်</li>
+        <li data-step="2">အသံထုတ်နေပါတယ်</li>
+        <li data-step="3">စာတန်းထိုးထည့်နေပါတယ်</li>
+        <li data-step="4">video ထုတ်နေပါတယ်</li>
+      </ol>
+      <div id="ocError" class="ocError" hidden></div>
+      <div id="ocResult" hidden>
+        <video id="ocPlayer" controls playsinline></video>
+        <a id="ocDownload" class="primary btn ocBigBtn" href="#" download>⬇ Recap video ဒေါင်းလုဒ်လုပ်မယ်</a>
+        <h3>Script</h3>
+        <textarea id="ocScript" rows="10" readonly></textarea>
+      </div>
+    </div>
+  </section>
+
+  <section data-page="Dashboard" hidden>
     <div class="row"><input id="newName" placeholder="Project name / ပရောဂျက် အမည်">
       <button class="primary" id="newProjectBtn">+ New Project</button></div>
     <h3>Recent Projects</h3><div id="projectGrid" class="grid"></div>

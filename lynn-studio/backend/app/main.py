@@ -82,7 +82,7 @@ def run_job(pid, kind, fn):
         try:
             fn(job)
             if job["status"] != "cancelled":
-                job.update(status="completed", progress=100, message="Complete", updated_at=now())
+                job.update(status="completed", progress=100, message=job["message"] if job["message"].startswith("ပြီးပါပြီ") else "Complete", updated_at=now())
         except Exception as e:
             if job["status"] == "cancelled":
                 job.update(message="Cancelled", updated_at=now())
@@ -230,32 +230,40 @@ def put_script(pid: str, body: ScriptIn):
 
 class VoiceIn(BaseModel):
     voice: str = "Thiha"; speed: float = 1.3; volume: int = 100; provider: str = "edge"
+
+def synthesize_voice(pid, script, voice, speed, job=None, p_from=30, p_to=90, provider="edge"):
+    """Chunk long scripts, Edge TTS each chunk, concat. Returns voice.mp3 path."""
+    text = " ".join(l.strip() for l in script.splitlines() if l.strip())
+    if not text: raise ValueError("Script is empty.")
+    out = pdir(pid)/"voice.mp3"
+    chunks, cur = [], ""
+    for line in text.split(". "):
+        if len(cur) + len(line) > 1200 and cur: chunks.append(cur); cur = line
+        else: cur = (cur + " " + line).strip()
+    if cur: chunks.append(cur)
+    if len(chunks) == 1:
+        tts.get_provider(provider).synthesize(chunks[0], voice, speed, str(out))
+    else:
+        parts = []
+        for i, c in enumerate(chunks):
+            part = pdir(pid)/f"voice_part{i}.mp3"
+            tts.get_provider(provider).synthesize(c, voice, speed, str(part))
+            parts.append(part)
+            if job is not None:
+                job["progress"] = p_from + int((p_to-p_from)*(i+1)/len(chunks))
+        lst = pdir(pid)/"voice_list.txt"
+        lst.write_text("\n".join(f"file '{x.name}'" for x in parts))
+        video._run(["ffmpeg","-y","-f","concat","-safe","0","-i",str(lst),"-c","copy",str(out)])
+    return out
+
 @app.post("/api/projects/{pid}/voiceover")
 def voiceover(pid: str, body: VoiceIn):
     p = load(pid)
-    text = " ".join(l.strip() for l in p.get("script","").splitlines() if l.strip())
-    if not text: raise HTTPException(400, "Script is empty. Write or generate the recap script first.")
+    if not p.get("script","").strip():
+        raise HTTPException(400, "Script is empty. Write or generate the recap script first.")
     def fn(job):
         job.update(progress=30, message=f"Generating Burmese voice ({body.voice})")
-        out = pdir(pid)/"voice.mp3"
-        # chunk long scripts to stay within provider limits, then concat with ffmpeg
-        chunks, cur = [], ""
-        for line in text.split(". "):
-            if len(cur) + len(line) > 1200 and cur: chunks.append(cur); cur = line
-            else: cur = (cur + " " + line).strip()
-        if cur: chunks.append(cur)
-        if len(chunks) == 1:
-            tts.get_provider(body.provider).synthesize(chunks[0], body.voice, body.speed, str(out))
-        else:
-            parts = []
-            for i, c in enumerate(chunks):
-                part = pdir(pid)/f"voice_part{i}.mp3"
-                tts.get_provider(body.provider).synthesize(c, body.voice, body.speed, str(part))
-                parts.append(part)
-                job["progress"] = 30 + int(60*(i+1)/len(chunks))
-            lst = pdir(pid)/"voice_list.txt"
-            lst.write_text("\n".join(f"file '{x.name}'" for x in parts))
-            video._run(["ffmpeg","-y","-f","concat","-safe","0","-i",str(lst),"-c","copy",str(out)])
+        synthesize_voice(pid, load(pid).get("script",""), body.voice, body.speed, job)
         q = load(pid); q["voice_file"] = "voice.mp3"
         q["voice_settings"] = {"voice":body.voice,"speed":body.speed,"volume":body.volume}; save(q)
     return run_job(pid, "voiceover", fn)
@@ -267,6 +275,13 @@ def build_srt(cues):
     return "\n\n".join(f"{i+1}\n{srt_time(c['start'])} --> {srt_time(c['end'])}\n{c['text']}"
                         for i, c in enumerate(cues)) + "\n"
 
+def build_subtitle_cues(lines, total):
+    """Proportional cues: each line gets time by its length."""
+    weights = [max(4, len(l)) for l in lines]; tw = sum(weights); t = 0.0; cues = []
+    for l, w in zip(lines, weights):
+        d = total * w / tw; cues.append({"start":round(t,3),"end":round(t+d,3),"text":l}); t += d
+    return cues
+
 @app.post("/api/projects/{pid}/subtitles")
 def make_subtitles(pid: str):
     p = load(pid)
@@ -274,11 +289,9 @@ def make_subtitles(pid: str):
     if not lines: raise HTTPException(400, "Script is empty.")
     total = (p.get("video_info") or {}).get("duration") or 60
     if p.get("voice_file") and (pdir(pid)/p["voice_file"]).exists():
-        try: total = video.probe_video(str(pdir(pid)/p["voice_file"]))["duration"] or total
+        try: total = video.probe_duration(str(pdir(pid)/p["voice_file"])) or total
         except Exception: pass
-    weights = [max(4, len(l)) for l in lines]; tw = sum(weights); t = 0.0; cues = []
-    for l, w in zip(lines, weights):
-        d = total * w / tw; cues.append({"start":round(t,3),"end":round(t+d,3),"text":l}); t += d
+    cues = build_subtitle_cues(lines, total)
     p["subtitles"] = cues
     (pdir(pid)/"subtitles.srt").write_text(build_srt(cues), encoding="utf-8")
     return public(save(p))
@@ -349,6 +362,78 @@ def render(pid: str, body: RenderIn):
         q["export_settings"] = body.model_dump(); save(q)
         shutil.copy(out, STORAGE/"exports"/f"{pid}.mp4")
     return run_job(pid, "render", fn)
+
+
+class OneClickIn(BaseModel):
+    voice: str = "Thiha"; speed: float = 1.3
+@app.post("/api/projects/{pid}/oneclick")
+def oneclick(pid: str, body: OneClickIn):
+    """One button: audio -> script (Groq, else Gemini listens) -> voice -> subs -> MP4."""
+    p = load(pid)
+    if not p.get("video_file"): raise HTTPException(400, "Video အရင် ရွေးပေးပါ။ (Upload a video first.)")
+    voice = body.voice if body.voice in ("Thiha", "Nilar") else "Thiha"
+    speed = max(0.5, min(2.0, body.speed or 1.3))
+    def fn(job):
+        src = str(pdir(pid)/load(pid)["video_file"])
+        # 1) extract audio
+        job.update(progress=5, message="အသံခွဲနေပါတယ်")
+        audio = pdir(pid)/"audio.mp3"
+        video.extract_audio_mp3(src, str(audio))
+        # 2) script: Groq transcript -> recap; ANY Groq failure -> Gemini listens to audio
+        job.update(progress=15, message="ဇာတ်လမ်း နားထောင်ပြီး script ရေးနေပါတယ်")
+        script = ""
+        try:
+            segs = ai.transcribe_groq(str(audio))
+            source = "\n".join(x["text"] for x in segs if x.get("text"))
+            if not source.strip(): raise ai.AIError("Transcript empty")
+            q = load(pid); q["transcript"] = segs; save(q)
+            script = ai.generate_recap(source)
+        except Exception as groq_err:
+            log.warning("oneclick: Groq path failed (%s); falling back to Gemini audio", groq_err)
+            gemini_audio = audio
+            if audio.stat().st_size > 18 * 1024 * 1024:
+                gemini_audio = pdir(pid)/"audio_small.mp3"
+                video.extract_audio_mp3(src, str(gemini_audio), bitrate="24k")
+            try:
+                script = ai.recap_from_audio(str(gemini_audio))
+            except Exception as gemini_err:
+                raise ai.AIError(
+                    "Script ရေးလို့ မရပါ။ GEMINI_API_KEY မှန်/မမှန်နဲ့ quota ကို စစ်ပြီး ထပ်စမ်းပါ။ "
+                    f"(Groq: {groq_err} | Gemini: {gemini_err})")
+        if not script.strip():
+            raise ai.AIError("Script ရေးလို့ မရပါ။ ထပ်စမ်းကြည့်ပါ။ (Empty script.)")
+        q = load(pid); q["script"] = script; q["status"] = "Ready"; q.pop("last_error", None); save(q)
+        # 3) voice
+        job.update(progress=45, message="အသံထုတ်နေပါတယ်")
+        synthesize_voice(pid, script, voice, speed, job, p_from=45, p_to=65)
+        q = load(pid); q["voice_file"] = "voice.mp3"
+        q["voice_settings"] = {"voice":voice,"speed":speed,"volume":100}; save(q)
+        voice_dur = video.probe_duration(str(pdir(pid)/"voice.mp3"))
+        # 4) subtitles proportional to voice duration
+        job.update(progress=70, message="စာတန်းထိုးထည့်နေပါတယ်")
+        lines = [l.strip() for l in script.splitlines() if l.strip()]
+        cues = build_subtitle_cues(lines, voice_dur)
+        srt = pdir(pid)/"subtitles.srt"
+        srt.write_text(build_srt(cues), encoding="utf-8")
+        q = load(pid); q["subtitles"] = cues; save(q)
+        # 5) render 720x1280, burned subs, trim to narration length
+        job.update(progress=78, message="video ထုတ်နေပါတယ်")
+        video_dur = (load(pid).get("video_info") or {}).get("duration") or 0
+        trim_end = voice_dur if (voice_dur and video_dur and voice_dur < video_dur) else None
+        out = pdir(pid)/"export.mp4"
+        video.render_final_video(
+            src, str(out), voice=str(pdir(pid)/"voice.mp3"), srt=str(srt),
+            width=720, height=1280, fps=30, trim_start=0, trim_end=trim_end,
+            orig_vol=0.10, voice_vol=1.0,
+            progress_cb=lambda pct: job.update(
+                progress=78 + int(21*pct/100), message=f"video ထုတ်နေပါတယ် {pct}%"),
+            proc_holder=job["_proc"])
+        q = load(pid); q["export_file"] = "export.mp4"; q["status"] = "Exported"
+        q["export_settings"] = {"resolution":"720p","aspect":"9:16","fps":30,
+                                "trim_start":0,"trim_end":trim_end}; save(q)
+        shutil.copy(out, STORAGE/"exports"/f"{pid}.mp4")
+        job.update(progress=100, message="ပြီးပါပြီ")
+    return run_job(pid, "oneclick", fn)
 
 @app.get("/api/projects/{pid}/status")
 def status(pid: str):

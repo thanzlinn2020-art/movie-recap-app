@@ -1,6 +1,6 @@
 "use strict";
 const $=id=>document.getElementById(id);
-const PAGES=["Dashboard","Projects","Video","Transcript","Recap Script","Voiceover","Subtitles","Timeline","Export","Settings"];
+const PAGES=["One Click","Dashboard","Projects","Video","Transcript","Recap Script","Voiceover","Subtitles","Timeline","Export","Settings"];
 let project=null, projects=[], currentJob=null;
 function toast(msg,ok){const t=$("toast");t.textContent=msg;t.className=ok?"ok":"";t.hidden=false;
   clearTimeout(t._h);t._h=setTimeout(()=>t.hidden=true,6000);}
@@ -12,12 +12,12 @@ function esc(s){const d=document.createElement("div");d.textContent=s;return d.i
 function fmtDur(s){if(!s)return"-";s=Math.round(s);return Math.floor(s/60)+":"+String(s%60).padStart(2,"0");}
 
 // nav
-PAGES.forEach(p=>{const b=document.createElement("button");b.textContent=p;b.dataset.page=p;
+PAGES.forEach(p=>{const b=document.createElement("button");b.textContent=p==="One Click"?"🎬 One Click Recap":p;b.dataset.page=p;
   b.onclick=()=>{showPage(p);$("sidebar").classList.remove("open");};$("nav").appendChild(b);});
 $("menuBtn").onclick=()=>$("sidebar").classList.toggle("open");
 function showPage(p){document.querySelectorAll("[data-page]").forEach(s=>s.hidden=s.dataset.page!==p);
   document.querySelectorAll("#nav button").forEach(b=>b.classList.toggle("active",b.dataset.page===p));
-  $("pageTitle").textContent=p;if(p==="Timeline")renderTimeline();}
+  $("pageTitle").textContent=p==="One Click"?"One Click Recap":p;if(p==="Timeline")renderTimeline();}
 
 // projects
 async function loadProjects(){projects=await api("/api/projects");renderProjects();}
@@ -238,9 +238,70 @@ $("renderBtn").onclick=()=>{if(!needProject())return;
     bgm_on:!!(project&&project.bgm_file),bgm_volume:parseInt($("bgmVol").value),
     burn_subtitles:$("burnSubs").checked});};
 
+
+// ---------- One Click Recap (default simple flow) ----------
+let ocBusy=false;
+$("ocFile").onchange=e=>{const f=e.target.files[0];
+  $("ocFileName").textContent=f?("🎬 "+f.name+" · "+(f.size/1048576).toFixed(1)+" MB"):"Video မရွေးရသေးပါ";};
+const OC_RANGES=[[0,15],[15,45],[45,70],[70,78],[78,101]]; // progress range per checklist step
+function ocRenderSteps(progress,status){
+  $("ocSteps").hidden=false;
+  document.querySelectorAll("#ocSteps li").forEach((li,i)=>{
+    const [lo,hi]=OC_RANGES[i];li.className="";
+    if(status==="completed"||progress>=hi)li.className="done";
+    else if(progress>=lo)li.className=(status==="failed")?"error":"active";
+  });}
+$("ocBtn").onclick=async()=>{
+  if(ocBusy)return;
+  const file=$("ocFile").files[0];
+  if(!file){toast("Video အရင် ရွေးပေးပါရှင် ကိုကို။");return;}
+  ocBusy=true;$("ocBtn").disabled=true;$("ocError").hidden=true;$("ocResult").hidden=true;
+  ocRenderSteps(0,"processing");
+  try{
+    // 1) create project + upload with progress
+    const proj=await api("/api/projects",{method:"POST",
+      body:JSON.stringify({name:file.name.replace(/\.[^.]+$/,"")||"One Click Recap"})});
+    project=proj;
+    await new Promise((resolve,reject)=>{
+      const fd=new FormData();fd.append("file",file);
+      const xhr=new XMLHttpRequest();xhr.open("POST",`/api/projects/${proj.id}/upload`);
+      $("ocUploadWrap").hidden=false;
+      xhr.upload.onprogress=e=>{if(e.lengthComputable){
+        const pct=Math.round(e.loaded/e.total*100);
+        $("ocUploadBar").value=pct;$("ocUploadPct").textContent=pct+"%";}};
+      xhr.onload=()=>{$("ocUploadWrap").hidden=true;
+        if(xhr.status>=400){let m="Video တင်လို့ မရပါ။ ထပ်စမ်းပါ။";
+          try{m=JSON.parse(xhr.responseText).detail||m;}catch(_){}reject(new Error(m));}
+        else{project=JSON.parse(xhr.responseText);resolve();}};
+      xhr.onerror=()=>{$("ocUploadWrap").hidden=true;
+        reject(new Error("အင်တာနက် ချိတ်ဆက်မှု ပြတ်သွားပါတယ်။ ထပ်စမ်းကြည့်ပါ။"));};
+      xhr.send(fd);});
+    // 2) start one-click job + poll checklist
+    const job=await api(`/api/projects/${proj.id}/oneclick`,{method:"POST",
+      body:JSON.stringify({voice:$("ocVoice").value,speed:1.3})});
+    while(true){
+      const st=await api(`/api/projects/${proj.id}/status`);
+      const j=st.jobs.find(x=>x.job_id===job.job_id);if(!j)throw new Error("Job ပျောက်သွားပါတယ်။ ထပ်စမ်းပါ။");
+      ocRenderSteps(j.progress||0,j.status);
+      if(j.status==="completed"){
+        project=st.project;
+        $("ocPlayer").src=`/api/projects/${proj.id}/media/export?t=`+Date.now();
+        $("ocDownload").href=`/api/projects/${proj.id}/download`;
+        $("ocScript").value=project.script||"";
+        $("ocResult").hidden=false;loadProjects();
+        toast("ပြီးပါပြီရှင် ကိုကို။ Recap video ရပါပြီ။",true);break;}
+      if(j.status==="failed"||j.status==="cancelled"){
+        throw new Error(j.message||"မအောင်မြင်ပါ။ ထပ်စမ်းကြည့်ပါ။");}
+      await new Promise(r=>setTimeout(r,1500));}
+  }catch(e){
+    document.querySelectorAll("#ocSteps li.active").forEach(li=>li.className="error");
+    const box=$("ocError");box.textContent="⚠ "+e.message;box.hidden=false;toast(e.message);
+  }finally{ocBusy=false;$("ocBtn").disabled=false;}
+};
+
 // boot
 (async()=>{try{const h=await api("/api/health");
   const txt=`FFmpeg ${h.ffmpeg?"✓":"✕ missing"}<br>Gemini ${h.gemini_configured?"✓":"— no key"}<br>Groq ${h.groq_configured?"✓":"— no key"}`;
   $("health").innerHTML=txt;$("settingsHealth").innerHTML=txt;
-  await loadProjects();showPage("Dashboard");
+  await loadProjects();showPage("One Click");
 }catch(e){toast("Cannot reach server: "+e.message);}})();
