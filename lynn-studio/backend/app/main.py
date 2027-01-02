@@ -172,7 +172,8 @@ def video_info(pid: str):
 def media(pid: str, kind: str):
     p = load(pid)
     names = {"video":p.get("video_file"),"voice":p.get("voice_file"),
-             "export":p.get("export_file"),"thumb":"thumb.jpg","bgm":p.get("bgm_file")}
+             "export":p.get("export_file"),"thumb":"thumb.jpg","bgm":p.get("bgm_file"),
+             "poster":"poster.png"}
     name = names.get(kind)
     if not name: raise HTTPException(404, "File not found.")
     f = pdir(pid) / Path(name).name
@@ -381,8 +382,45 @@ def render(pid: str, body: RenderIn):
     return run_job(pid, "render", fn)
 
 
+ASPECT_SIZES = {"9:16":(720,1280), "1:1":(720,720), "16:9":(1280,720)}
+
+def voice_subs_render(pid, script, voice, speed, aspect, burn_subs, orig_on, job):
+    """Shared tail of oneclick/rerender: TTS -> subtitles -> final MP4."""
+    src = str(pdir(pid)/load(pid)["video_file"])
+    job.update(progress=45, message="အသံထုတ်နေပါတယ်")
+    synthesize_voice(pid, script, voice, speed, job, p_from=45, p_to=65)
+    q = load(pid); q["voice_file"] = "voice.mp3"
+    q["voice_settings"] = {"voice":voice,"speed":speed,"volume":100}; save(q)
+    voice_dur = video.probe_duration(str(pdir(pid)/"voice.mp3"))
+    job.update(progress=70, message="စာတန်းထိုးထည့်နေပါတယ်")
+    lines = [l.strip() for l in script.splitlines() if l.strip()]
+    cues = build_subtitle_cues(lines, voice_dur)
+    srt = pdir(pid)/"subtitles.srt"
+    srt.write_text(build_srt(cues), encoding="utf-8")
+    q = load(pid); q["subtitles"] = cues; save(q)
+    job.update(progress=78, message="video ထုတ်နေပါတယ်")
+    video_dur = (load(pid).get("video_info") or {}).get("duration") or 0
+    trim_end = voice_dur if (voice_dur and video_dur and voice_dur < video_dur) else None
+    w, h = ASPECT_SIZES.get(aspect, (720,1280))
+    out = pdir(pid)/"export.mp4"
+    video.render_final_video(
+        src, str(out), voice=str(pdir(pid)/"voice.mp3"),
+        srt=str(srt) if burn_subs else None,
+        width=w, height=h, fps=30, trim_start=0, trim_end=trim_end,
+        orig_vol=0.10 if orig_on else 0.0, voice_vol=1.0,
+        progress_cb=lambda pct: job.update(
+            progress=78 + int(21*pct/100), message=f"video ထုတ်နေပါတယ် {pct}%"),
+        proc_holder=job["_proc"])
+    q = load(pid); q["export_file"] = "export.mp4"; q["status"] = "Exported"
+    q["export_settings"] = {"resolution":"720p","aspect":aspect,"fps":30,
+                            "trim_start":0,"trim_end":trim_end}; save(q)
+    shutil.copy(out, STORAGE/"exports"/f"{pid}.mp4")
+    job.update(progress=100, message="ပြီးပါပြီ")
+
 class OneClickIn(BaseModel):
     voice: str = "Thiha"; speed: float = 1.3
+    mode: str = "recap"; aspect: str = "9:16"
+    subtitles: bool = True; original_audio: bool = True
 @app.post("/api/projects/{pid}/oneclick")
 def oneclick(pid: str, body: OneClickIn):
     """One button: audio -> script (Groq, else Gemini listens) -> voice -> subs -> MP4."""
@@ -390,6 +428,8 @@ def oneclick(pid: str, body: OneClickIn):
     if not p.get("video_file"): raise HTTPException(400, "Video အရင် ရွေးပေးပါ။ (Upload a video first.)")
     voice = body.voice if body.voice in ("Thiha", "Nilar") else "Thiha"
     speed = max(0.5, min(2.0, body.speed or 1.3))
+    mode = body.mode if body.mode in ("recap", "translate") else "recap"
+    aspect = body.aspect if body.aspect in ASPECT_SIZES else "9:16"
     def fn(job):
         src = str(pdir(pid)/load(pid)["video_file"])
         # 1) extract audio
@@ -404,7 +444,7 @@ def oneclick(pid: str, body: OneClickIn):
             source = "\n".join(x["text"] for x in segs if x.get("text"))
             if not source.strip(): raise ai.AIError("Transcript empty")
             q = load(pid); q["transcript"] = segs; save(q)
-            script = ai.generate_recap(source)
+            script = ai.generate_recap(source, mode=mode)
         except Exception as groq_err:
             log.warning("oneclick: Groq path failed (%s); falling back to Gemini audio", groq_err)
             gemini_audio = audio
@@ -412,7 +452,7 @@ def oneclick(pid: str, body: OneClickIn):
                 gemini_audio = pdir(pid)/"audio_small.mp3"
                 video.extract_audio_mp3(src, str(gemini_audio), bitrate="24k")
             try:
-                script = ai.recap_from_audio(str(gemini_audio))
+                script = ai.recap_from_audio(str(gemini_audio), mode=mode)
             except Exception as gemini_err:
                 raise ai.AIError(
                     "Script ရေးလို့ မရပါ။ GEMINI_API_KEY မှန်/မမှန်နဲ့ quota ကို စစ်ပြီး ထပ်စမ်းပါ။ "
@@ -420,37 +460,115 @@ def oneclick(pid: str, body: OneClickIn):
         if not script.strip():
             raise ai.AIError("Script ရေးလို့ မရပါ။ ထပ်စမ်းကြည့်ပါ။ (Empty script.)")
         q = load(pid); q["script"] = script; q["status"] = "Ready"; q.pop("last_error", None); save(q)
-        # 3) voice
-        job.update(progress=45, message="အသံထုတ်နေပါတယ်")
-        synthesize_voice(pid, script, voice, speed, job, p_from=45, p_to=65)
-        q = load(pid); q["voice_file"] = "voice.mp3"
-        q["voice_settings"] = {"voice":voice,"speed":speed,"volume":100}; save(q)
-        voice_dur = video.probe_duration(str(pdir(pid)/"voice.mp3"))
-        # 4) subtitles proportional to voice duration
-        job.update(progress=70, message="စာတန်းထိုးထည့်နေပါတယ်")
-        lines = [l.strip() for l in script.splitlines() if l.strip()]
-        cues = build_subtitle_cues(lines, voice_dur)
-        srt = pdir(pid)/"subtitles.srt"
-        srt.write_text(build_srt(cues), encoding="utf-8")
-        q = load(pid); q["subtitles"] = cues; save(q)
-        # 5) render 720x1280, burned subs, trim to narration length
-        job.update(progress=78, message="video ထုတ်နေပါတယ်")
-        video_dur = (load(pid).get("video_info") or {}).get("duration") or 0
-        trim_end = voice_dur if (voice_dur and video_dur and voice_dur < video_dur) else None
-        out = pdir(pid)/"export.mp4"
-        video.render_final_video(
-            src, str(out), voice=str(pdir(pid)/"voice.mp3"), srt=str(srt),
-            width=720, height=1280, fps=30, trim_start=0, trim_end=trim_end,
-            orig_vol=0.10, voice_vol=1.0,
-            progress_cb=lambda pct: job.update(
-                progress=78 + int(21*pct/100), message=f"video ထုတ်နေပါတယ် {pct}%"),
-            proc_holder=job["_proc"])
-        q = load(pid); q["export_file"] = "export.mp4"; q["status"] = "Exported"
-        q["export_settings"] = {"resolution":"720p","aspect":"9:16","fps":30,
-                                "trim_start":0,"trim_end":trim_end}; save(q)
-        shutil.copy(out, STORAGE/"exports"/f"{pid}.mp4")
-        job.update(progress=100, message="ပြီးပါပြီ")
+        # 3-5) voice -> subtitles -> render
+        voice_subs_render(pid, script, voice, speed, aspect,
+                          body.subtitles, body.original_audio, job)
     return run_job(pid, "oneclick", fn)
+
+
+class RerenderIn(BaseModel):
+    script: str; voice: str = "Thiha"; speed: float = 1.3
+    aspect: str = "9:16"; subtitles: bool = True; original_audio: bool = True
+@app.post("/api/projects/{pid}/rerender")
+def rerender(pid: str, body: RerenderIn):
+    """Editor: edited script -> new voice + subtitles + MP4 (no AI script step)."""
+    p = load(pid)
+    if not p.get("video_file"): raise HTTPException(400, "Video မရှိသေးပါ။ Recap အရင် ထုတ်ပါ။")
+    script = ai.clean_narration(body.script or "")
+    if len(script) < 10:
+        raise HTTPException(400, "Script တိုလွန်းပါတယ်။ စာကြောင်းတွေ ဖြည့်ပေးပါ။ (Script too short.)")
+    voice = body.voice if body.voice in ("Thiha", "Nilar") else "Thiha"
+    speed = max(0.5, min(2.0, body.speed or 1.3))
+    aspect = body.aspect if body.aspect in ASPECT_SIZES else "9:16"
+    def fn(job):
+        q = load(pid); q["script"] = script; q.pop("last_error", None); save(q)
+        voice_subs_render(pid, script, voice, speed, aspect,
+                          body.subtitles, body.original_audio, job)
+    return run_job(pid, "rerender", fn)
+
+@app.post("/api/projects/{pid}/caption")
+def caption(pid: str):
+    p = load(pid)
+    try:
+        caps = ai.generate_captions(p.get("script",""))
+    except ai.AIError as e:
+        raise HTTPException(400, str(e))
+    q = load(pid); q["captions"] = caps; save(q)
+    return {"captions": caps}
+
+class ThumbnailIn(BaseModel):
+    title: str = ""; at_seconds: float = 1.0; style: str = "gold"
+@app.post("/api/projects/{pid}/thumbnail")
+def thumbnail(pid: str, body: ThumbnailIn):
+    """Poster PNG: video frame + gradient + big Burmese title (Pillow)."""
+    p = load(pid)
+    if not p.get("video_file"): raise HTTPException(400, "Video မရှိသေးပါ။ Recap အရင် ထုတ်ပါ။")
+    title = (body.title or p.get("name") or "LYNN AI STORIES").strip()[:120]
+    dur = (p.get("video_info") or {}).get("duration") or 0
+    at = max(0.0, min(float(body.at_seconds or 1.0), max(0.0, dur - 0.1) if dur else 1e9))
+    frame = pdir(pid)/"poster_frame.jpg"
+    video._run(["ffmpeg","-y","-ss",str(at),"-i",str(pdir(pid)/p["video_file"]),
+                "-frames:v","1","-q:v","2",str(frame)], timeout=120)
+    try:
+        from PIL import Image, ImageDraw, ImageFont, ImageFilter
+    except ImportError:
+        raise HTTPException(500, "Pillow မရှိပါ။ Server ပြန် deploy လုပ်ပေးပါ။ (Pillow missing.)")
+    img = Image.open(frame).convert("RGB")
+    W, H = 720, 1280
+    scale = max(W/img.width, H/img.height)
+    img = img.resize((int(img.width*scale)+1, int(img.height*scale)+1))
+    x = (img.width - W)//2; y = (img.height - H)//2
+    img = img.crop((x, y, x+W, y+H))
+    # bottom gradient
+    grad = Image.new("L", (1, H))
+    for yy in range(H):
+        grad.putpixel((0, yy), int(235 * max(0.0, (yy - H*0.45) / (H*0.55)) ** 1.4))
+    black = Image.new("RGB", (W, H), (4, 26, 18))
+    img = Image.composite(black, img, grad.resize((W, H)))
+    d = ImageDraw.Draw(img)
+    font_paths = ["/usr/share/fonts/truetype/noto/NotoSansMyanmar-Bold.ttf",
+                  "/usr/share/fonts/truetype/noto/NotoSansMyanmar-Regular.ttf",
+                  "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"]
+    def font(size):
+        for fp in font_paths:
+            if Path(fp).exists():
+                try: return ImageFont.truetype(fp, size)
+                except Exception: pass
+        return ImageFont.load_default()
+    # wrap title by measured width, shrink to fit <=3 lines
+    size = 64
+    while size > 30:
+        f = font(size); lines, cur = [], ""
+        for w in title.split():
+            t = (cur + " " + w).strip()
+            if d.textlength(t, font=f) <= W - 72 or not cur: cur = t
+            else: lines.append(cur); cur = w
+        if cur: lines.append(cur)
+        if len(lines) <= 3: break
+        size -= 6
+    f = font(size)
+    lh = int(size * 1.45); ty = H - 70 - lh*len(lines)
+    # gold rule above title
+    d.rectangle([36, ty-26, 36+120, ty-18], fill=(212, 175, 55))
+    for line in lines:
+        tw = d.textlength(line, font=f)
+        d.text(((W-tw)/2, ty), line, font=f, fill=(255, 255, 255),
+               stroke_width=3, stroke_fill=(0, 0, 0))
+        ty += lh
+    # brand footer
+    bf = font(30)
+    for fp in ["/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+               "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"]:
+        if Path(fp).exists():
+            try: bf = ImageFont.truetype(fp, 30); break
+            except Exception: pass
+    brand = "LYNN AI STORIES"
+    tw = d.textlength(brand, font=bf)
+    d.text(((W-tw)/2, H-52), brand, font=bf, fill=(212, 175, 55),
+           stroke_width=2, stroke_fill=(0, 0, 0))
+    out = pdir(pid)/"poster.png"; img.save(out, "PNG")
+    q = load(pid); q["poster_file"] = "poster.png"; q["poster_title"] = title; save(q)
+    return {"ok": True, "poster": f"/api/projects/{pid}/media/poster"}
 
 @app.get("/api/projects/{pid}/status")
 def status(pid: str):

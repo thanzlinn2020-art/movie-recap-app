@@ -1,155 +1,189 @@
 <!DOCTYPE html>
-<html lang="my"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>LYNN STUDIO — Burmese Movie Recap Studio</title>
-<link rel="stylesheet" href="styles.css"></head>
+<html lang="my">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>LYNN AI STORIES — Recap Studio</title>
+<link rel="stylesheet" href="styles.css">
+</head>
 <body>
-<button id="menuBtn" aria-label="Menu">☰</button>
-<aside id="sidebar">
-  <div class="logo">LYNN <span>STUDIO</span></div>
-  <div class="tag">Burmese Movie Recap Studio</div>
-  <nav id="nav"></nav>
-  <div id="health" class="health"></div>
-</aside>
+<header class="topbar">
+  <div class="logo">👑 LYNN <span>AI STORIES</span></div>
+  <div class="tagline">မြန်မာ Movie Recap Studio</div>
+</header>
+
 <main>
-  <header><h1 id="pageTitle">One Click Recap</h1><div id="projectName" class="muted"></div></header>
-  <div id="toast" hidden></div>
+  <section data-page="home">
+    <div class="hero">
+      <h1>Video တစ်ခု ထည့်လိုက်ရုံနဲ့<br>မြန်မာ Recap ရပါမယ်</h1>
+      <p>Script · အသံ · စာတန်းထိုး · Video အားလုံး အလိုအလျောက်</p>
+      <button class="big-btn gold" onclick="go('recap')">🎬 Recap စလုပ်မယ်</button>
+    </div>
+    <div class="card">
+      <h3>🕘 နောက်ဆုံး လုပ်ထားတာတွေ</h3>
+      <div id="recentList" class="muted">မရှိသေးပါဘူးရှင်</div>
+    </div>
+  </section>
 
+  <section data-page="recap" hidden>
+    <div class="pills" id="pills">
+      <span data-pill="1" class="on">1 · Video</span>
+      <span data-pill="2">2 · အသံ</span>
+      <span data-pill="3">3 · ရွေးချယ်မှု</span>
+      <span data-pill="4">4 · ပြီးပြီ</span>
+    </div>
 
-  <section data-page="One Click">
-    <div class="ocPanel">
-      <div class="ocTitle">🎬 One Click Recap</div>
-      <p class="muted ocSub">Video ရွေးပြီး ခလုတ်တစ်ချက်နှိပ်ရုံပါပဲရှင်။ Script၊ အသံ၊ စာတန်းထိုး၊ video အကုန် အလိုအလျောက် ထုတ်ပေးပါမယ်ရှင်။</p>
-      <label class="ocFileBtn">📁 Video ရွေးမယ်
-        <input type="file" id="ocFile" hidden accept=".mp4,.mov,.mkv,.avi,.webm,video/*"></label>
-      <div id="ocFileName" class="muted ocFileName">Video မရွေးရသေးပါ</div>
-      <div class="row ocVoiceRow"><label>အသံ
-        <select id="ocVoice"><option>Thiha</option><option>Nilar</option></select></label></div>
-      <button class="primary ocBigBtn" id="ocBtn">🎬 One Click Recap ထုတ်မယ်</button>
-      <div id="ocUploadWrap" hidden>
-        <div class="muted">Video တင်နေပါတယ်… <span id="ocUploadPct">0%</span></div>
-        <progress id="ocUploadBar" max="100" value="0"></progress></div>
-      <ol id="ocSteps" class="ocSteps" hidden>
-        <li data-step="0">အသံခွဲနေပါတယ်</li>
-        <li data-step="1">ဇာတ်လမ်း နားထောင်ပြီး script ရေးနေပါတယ်</li>
-        <li data-step="2">အသံထုတ်နေပါတယ်</li>
-        <li data-step="3">စာတန်းထိုးထည့်နေပါတယ်</li>
-        <li data-step="4">video ထုတ်နေပါတယ်</li>
-      </ol>
-      <div id="ocError" class="ocError" hidden></div>
-      <div id="ocResult" hidden>
-        <video id="ocPlayer" controls playsinline></video>
-        <a id="ocDownload" class="primary btn ocBigBtn" href="#" download>⬇ Recap video ဒေါင်းလုဒ်လုပ်မယ်</a>
-        <h3>Script</h3>
-        <textarea id="ocScript" rows="10" readonly></textarea>
+    <div class="card step" data-step="1">
+      <h2>📁 Video ရွေးပါ</h2>
+      <label class="drop" id="dropZone">
+        <input type="file" id="fileInput" accept="video/*,.mp4,.mov,.mkv,.avi,.webm" hidden>
+        <span class="drop-icon">🎞️</span>
+        <span id="dropText">နှိပ်ပြီး video ရွေးပါ</span>
+        <small>MP4 · MOV · MKV · WEBM</small>
+      </label>
+      <div id="uploadBox" hidden>
+        <div class="bar"><div id="uploadBar"></div></div>
+        <div class="muted" id="uploadText">တင်နေပါတယ်…</div>
+      </div>
+      <div id="fileInfo" class="file-info" hidden></div>
+      <h3>📐 Video အရွယ်အစား</h3>
+      <div class="chips" id="aspectChips">
+        <button data-aspect="9:16" class="on">9:16<br><small>TikTok</small></button>
+        <button data-aspect="1:1">1:1<br><small>Square</small></button>
+        <button data-aspect="16:9">16:9<br><small>YouTube</small></button>
+      </div>
+      <button class="big-btn" id="toStep2" disabled>ရှေ့ဆက်မယ် →</button>
+    </div>
+
+    <div class="card step" data-step="2" hidden>
+      <h2>🎙️ ပုံစံနဲ့ အသံ ရွေးပါ</h2>
+      <h3>ပုံစံ</h3>
+      <div class="chips two" id="modeChips">
+        <button data-mode="recap" class="on">📖 အကျဉ်းချုပ်<br><small>Recap</small></button>
+        <button data-mode="translate">🌐 ဘာသာပြန်<br><small>Translate</small></button>
+      </div>
+      <h3>အသံ</h3>
+      <div class="chips two" id="voiceChips">
+        <button data-voice="Thiha" class="on">👨 Thiha</button>
+        <button data-voice="Nilar">👩 Nilar</button>
+      </div>
+      <h3>အသံ အမြန်နှုန်း</h3>
+      <div class="chips" id="speedChips">
+        <button data-speed="1.0">1.0×</button>
+        <button data-speed="1.2">1.2×</button>
+        <button data-speed="1.3" class="on">1.3×</button>
+        <button data-speed="1.5">1.5×</button>
+      </div>
+      <div class="row">
+        <button class="ghost-btn" onclick="setStep(1)">← နောက်ပြန်</button>
+        <button class="big-btn grow" onclick="setStep(3)">ရှေ့ဆက်မယ် →</button>
+      </div>
+    </div>
+
+    <div class="card step" data-step="3" hidden>
+      <h2>⚙️ ရွေးချယ်မှုများ</h2>
+      <label class="toggle-row"><span>💬 မြန်မာစာတန်းထိုး ထည့်မယ်</span>
+        <input type="checkbox" id="optSubs" checked><i></i></label>
+      <label class="toggle-row"><span>🔉 မူရင်းအသံ တိုးပြီး ထားမယ်</span>
+        <input type="checkbox" id="optOrig" checked><i></i></label>
+      <div class="summary" id="summaryBox"></div>
+      <button class="big-btn gold huge" id="generateBtn">✨ Generate — Recap ထုတ်မယ်</button>
+      <button class="ghost-btn full" onclick="setStep(2)">← နောက်ပြန်</button>
+    </div>
+
+    <div class="card step" data-step="4" hidden>
+      <h2 id="step4Title">⏳ လုပ်နေပါတယ်…</h2>
+      <ul class="checklist" id="checklist">
+        <li data-k="upload"><span class="ic">○</span> Video တင်နေပါတယ်</li>
+        <li data-k="script"><span class="ic">○</span> ဇာတ်လမ်း နားထောင်ပြီး script ရေးနေပါတယ်</li>
+        <li data-k="voice"><span class="ic">○</span> အသံထုတ်နေပါတယ်</li>
+        <li data-k="subs"><span class="ic">○</span> စာတန်းထိုးထည့်နေပါတယ်</li>
+        <li data-k="render"><span class="ic">○</span> video ထုတ်နေပါတယ် <b id="renderPct"></b></li>
+      </ul>
+      <div class="bar"><div id="jobBar"></div></div>
+      <div class="error-box" id="jobError" hidden></div>
+
+      <div id="resultBox" hidden>
+        <video id="resultVideo" controls playsinline></video>
+        <a class="big-btn gold" id="dlMp4" download>⬇️ Recap Video ဒေါင်းလုဒ်</a>
+        <a class="ghost-btn full" id="dlSrt" download>⬇️ စာတန်းထိုး SRT ဒေါင်းလုဒ်</a>
+        <h3>✍️ Caption</h3>
+        <textarea id="ownCaption" rows="3" placeholder="ကိုယ်ပိုင် caption ရေးပါ…"></textarea>
+        <div class="row">
+          <button class="ghost-btn grow" id="copyCaption">📋 Caption ကူးမယ်</button>
+          <button class="ghost-btn grow" id="aiCaption">🤖 AI Caption ထုတ်မယ်</button>
+        </div>
+        <div id="captionOptions"></div>
+        <h3>📜 Script</h3>
+        <textarea id="scriptView" rows="6" readonly></textarea>
+        <div class="row">
+          <button class="ghost-btn grow" onclick="go('editor')">✏️ Script ပြင်မယ်</button>
+          <button class="ghost-btn grow" onclick="go('thumbnail')">🖼 Thumbnail လုပ်မယ်</button>
+        </div>
+        <button class="big-btn" id="againBtn">🔄 နောက် Video တစ်ခု လုပ်မယ်</button>
       </div>
     </div>
   </section>
 
-  <section data-page="Dashboard" hidden>
-    <div class="row"><input id="newName" placeholder="Project name / ပရောဂျက် အမည်">
-      <button class="primary" id="newProjectBtn">+ New Project</button></div>
-    <h3>Recent Projects</h3><div id="projectGrid" class="grid"></div>
-    <h3>Processing Jobs</h3><div id="jobList" class="muted">No jobs yet.</div>
-  </section>
-
-  <section data-page="Projects" hidden><div id="projectGrid2" class="grid"></div></section>
-
-  <section data-page="Video" hidden>
-    <div id="drop" class="drop">🎬 Drag &amp; drop movie here, or
-      <label class="primary btn">Choose file<input type="file" id="fileInput" hidden
-        accept=".mp4,.mov,.mkv,.avi,.webm,video/*"></label>
-      <div class="muted">MP4 · MOV · MKV · AVI · WEBM</div></div>
-    <div id="uploadWrap" hidden><progress id="uploadBar" max="100" value="0"></progress>
-      <button id="cancelUpload">Cancel upload</button></div>
-    <div class="playerWrap"><video id="player" controls playsinline></video>
-      <div id="subPreview" class="subPreview"></div></div>
-    <div class="row"><label>Speed <select id="speedSel">
-      <option>0.5</option><option selected>1</option><option>1.25</option><option>1.5</option><option>2</option>
-      </select>×</label><span id="timeLabel" class="muted"></span>
-      <button id="extractBtn">Extract audio</button></div>
-    <div id="videoInfo" class="card muted">No video yet. Create/open a project, then upload.</div>
-  </section>
-
-  <section data-page="Transcript" hidden>
-    <div class="row"><button class="primary" id="transcribeBtn">🎙 Transcribe (Groq Whisper)</button>
-      <button id="addSegBtn">+ Add segment</button><span class="muted">No key? Add/edit segments manually.</span></div>
-    <div id="jobBox1"></div><div id="transcriptList"></div>
-    <button class="primary" id="saveTranscriptBtn">Save transcript</button>
-  </section>
-
-  <section data-page="Recap Script" hidden>
-    <div class="row wrap">
-      <label>Style <select id="styleSel"></select></label>
-      <label>Intensity <select id="intensitySel"><option>Low</option><option selected>Medium</option><option>High</option></select></label>
-      <label>Length <select id="lengthSel"><option>Short</option><option selected>Medium</option><option>Long</option><option>Custom</option></select></label>
-    </div>
-    <div class="row wrap" id="recapActions"></div>
-    <div id="jobBox2"></div>
-    <textarea id="scriptBox" rows="16" placeholder="မြန်မာ recap script — တစ်ကြောင်းကို စာကြောင်းပြည့် တစ်ကြောင်း"></textarea>
-    <div class="row"><span id="scriptStats" class="muted"></span>
-      <button id="copyScriptBtn">Copy</button><span id="autosaveLabel" class="muted"></span></div>
-  </section>
-
-  <section data-page="Voiceover" hidden>
-    <div class="row wrap">
-      <label>Voice <select id="voiceSel"><option>Thiha</option><option>Nilar</option></select></label>
-      <label>Speed <input type="range" id="voiceSpeed" min="0.7" max="1.5" step="0.05" value="1.3">
-        <span id="voiceSpeedVal">1.30×</span></label>
-      <button class="primary" id="voiceBtn">🔊 Generate voiceover</button></div>
-    <div id="jobBox3"></div>
-    <audio id="voicePlayer" controls style="width:100%"></audio>
-    <h3>Audio mix</h3>
-    <div class="row wrap">
-      <label>Original <input type="range" id="origVol" min="0" max="100" value="10"><span id="origVolVal">10%</span></label>
-      <label>Voiceover <input type="range" id="voiceVol" min="0" max="100" value="100"><span id="voiceVolVal">100%</span></label>
-      <label>BGM <input type="range" id="bgmVol" min="0" max="100" value="15"><span id="bgmVolVal">15%</span></label>
-      <label class="btn">Upload BGM<input type="file" id="bgmInput" hidden accept=".mp3,.wav,.m4a,.ogg,audio/*"></label>
+  <section data-page="thumbnail" hidden>
+    <div class="card">
+      <h2>🖼 Thumbnail Poster</h2>
+      <p class="muted" id="thumbHint">Recap လုပ်ထားတဲ့ video ကနေ poster ထုတ်ပါမယ်ရှင်</p>
+      <label class="field">ခေါင်းစဉ် စာသား
+        <input type="text" id="thumbTitle" placeholder="ဥပမာ — သူမရဲ့ လျှို့ဝှက်ချက်">
+      </label>
+      <label class="field">Video အချိန် (စက္ကန့်) — <b id="thumbAtVal">1</b>s
+        <input type="range" id="thumbAt" min="0" max="60" value="1" step="0.5">
+      </label>
+      <button class="big-btn gold" id="thumbBtn">🖼 Poster ထုတ်မယ်</button>
+      <div class="error-box" id="thumbError" hidden></div>
+      <div id="thumbResult" hidden>
+        <img id="thumbImg" alt="poster">
+        <a class="big-btn" id="thumbDl" download="lynn-poster.png">⬇️ Poster ဒေါင်းလုဒ်</a>
+      </div>
     </div>
   </section>
 
-  <section data-page="Subtitles" hidden>
-    <div class="row wrap"><button class="primary" id="genSubsBtn">Generate SRT from script</button>
-      <button id="addCueBtn">+ Add cue</button>
-      <a id="srtDownload" class="btn" href="#" download>⬇ Download SRT</a></div>
-    <div class="row wrap">
-      <label>Font size <input type="range" id="subSize" min="16" max="48" value="28"></label>
-      <label>Position <select id="subPos"><option>bottom</option><option>middle</option><option>top</option></select></label>
-      <label>Background <input type="range" id="subBg" min="0" max="0.9" step="0.1" value="0"></label>
+  <section data-page="editor" hidden>
+    <div class="card">
+      <h2>✏️ Script Editor</h2>
+      <p class="muted">စာကြောင်းလိုက် ပြင်ပြီး အသံနဲ့ video ပြန်ထုတ်နိုင်ပါတယ်ရှင်</p>
+      <div id="editorRows"></div>
+      <button class="ghost-btn full" id="addLine">＋ စာကြောင်း ထပ်ထည့်မယ်</button>
+      <div class="chips two" id="editorVoiceChips">
+        <button data-voice="Thiha" class="on">👨 Thiha</button>
+        <button data-voice="Nilar">👩 Nilar</button>
+      </div>
+      <button class="big-btn gold" id="rerenderBtn">🎬 အသံပြန်ထုတ်ပြီး video ပြန်လုပ်မယ်</button>
+      <div class="bar" id="editorBarWrap" hidden><div id="editorBar"></div></div>
+      <div class="muted" id="editorStatus"></div>
+      <div class="error-box" id="editorError" hidden></div>
+      <div id="editorResult" hidden>
+        <video id="editorVideo" controls playsinline></video>
+        <a class="big-btn" id="editorDl" download>⬇️ Video ဒေါင်းလုဒ်</a>
+      </div>
     </div>
-    <div id="cueList"></div>
-    <button class="primary" id="saveSubsBtn">Save subtitles</button>
   </section>
 
-  <section data-page="Timeline" hidden>
-    <div class="row"><button id="tlPlay">▶ Play</button><span id="tlTime" class="muted">0.0s</span>
-      <label>Trim start <input type="number" id="trimStart" min="0" step="0.1" value="0"></label>
-      <label>Trim end <input type="number" id="trimEnd" min="0" step="0.1" placeholder="end"></label></div>
-    <div id="timeline" class="timeline"></div>
-    <p class="muted">Click timeline to seek. Trim values are used in Export.</p>
-  </section>
-
-  <section data-page="Export" hidden>
-    <div class="row wrap">
-      <label>Resolution <select id="resSel"><option>720p</option><option>1080p</option></select></label>
-      <label>Aspect <select id="aspectSel"><option>9:16</option><option>16:9</option><option>1:1</option></select></label>
-      <label>FPS <select id="fpsSel"><option>24</option><option>25</option><option selected>30</option><option>60</option></select></label>
-      <label><input type="checkbox" id="burnSubs" checked> Burn subtitles</label>
-      <button class="primary big" id="renderBtn">🎬 Render final MP4</button></div>
-    <div id="jobBox4"></div>
-    <video id="exportPlayer" controls playsinline style="max-width:100%"></video>
-    <div><a id="mp4Download" class="primary btn" href="#" download hidden>⬇ Download final MP4</a></div>
-  </section>
-
-  <section data-page="Settings" hidden>
-    <div class="card"><h3>API keys</h3>
-      <p>Keys live on the server in <code>.env</code> — never in the browser.</p>
-      <pre>GEMINI_API_KEY=...   # recap script
-GROQ_API_KEY=...     # transcription (optional)</pre>
-      <p class="muted">Edge TTS voices (Thiha/Nilar) need no key. Without AI keys you can still
-      enter transcript/script manually and use voiceover, subtitles and rendering.</p>
-      <div id="settingsHealth"></div></div>
+  <section data-page="settings" hidden>
+    <div class="card">
+      <h2>⚙️ ဆက်တင်</h2>
+      <div id="healthBox" class="muted">စစ်နေပါတယ်…</div>
+      <p class="muted">API key တွေကို Render dashboard → lynn-studio → Environment မှာ ထည့်ရပါတယ်ရှင်။
+      GEMINI_API_KEY နဲ့ GROQ_API_KEY ပါရှင်။</p>
+      <button class="ghost-btn full" id="healthBtn">🔄 ပြန်စစ်မယ်</button>
+    </div>
   </section>
 </main>
+
+<nav class="bottomnav">
+  <button data-nav="home" class="on"><span>🏠</span>ပင်မ</button>
+  <button data-nav="recap"><span>🎬</span>Recap</button>
+  <button data-nav="thumbnail"><span>🖼</span>Thumbnail</button>
+  <button data-nav="editor"><span>✏️</span>Editor</button>
+  <button data-nav="settings"><span>⚙️</span>ဆက်တင်</button>
+</nav>
+<div id="toast" hidden></div>
 <script src="app.js"></script>
-</body></html>
+</body>
+</html>

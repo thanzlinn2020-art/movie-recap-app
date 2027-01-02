@@ -1,307 +1,321 @@
 "use strict";
 const $=id=>document.getElementById(id);
-const PAGES=["One Click","Dashboard","Projects","Video","Transcript","Recap Script","Voiceover","Subtitles","Timeline","Export","Settings"];
-let project=null, projects=[], currentJob=null;
-function toast(msg,ok){const t=$("toast");t.textContent=msg;t.className=ok?"ok":"";t.hidden=false;
-  clearTimeout(t._h);t._h=setTimeout(()=>t.hidden=true,6000);}
+const state={project:null,aspect:"9:16",mode:"recap",voice:"Thiha",speed:1.3,editorVoice:"Thiha",poll:null};
+
+function toast(msg){const t=$("toast");t.textContent=msg;t.hidden=false;
+  clearTimeout(t._h);t._h=setTimeout(()=>t.hidden=true,3500);}
 async function api(path,opts={}){const r=await fetch(path,{headers:{"Content-Type":"application/json"},...opts});
   const d=await r.json().catch(()=>null);
   if(!r.ok)throw new Error((d&&d.detail)||("Error "+r.status));return d;}
-function needProject(){if(!project){toast("Create or open a project first (Dashboard).");showPage("Dashboard");return false;}return true;}
-function esc(s){const d=document.createElement("div");d.textContent=s;return d.innerHTML;}
-function fmtDur(s){if(!s)return"-";s=Math.round(s);return Math.floor(s/60)+":"+String(s%60).padStart(2,"0");}
+function fmtDur(s){if(!s&&s!==0)return"-";s=Math.round(s);
+  return Math.floor(s/60)+":"+String(s%60).padStart(2,"0");}
+function fmtSize(b){return b>1048576?(b/1048576).toFixed(1)+" MB":Math.round(b/1024)+" KB";}
 
-// nav
-PAGES.forEach(p=>{const b=document.createElement("button");b.textContent=p==="One Click"?"🎬 One Click Recap":p;b.dataset.page=p;
-  b.onclick=()=>{showPage(p);$("sidebar").classList.remove("open");};$("nav").appendChild(b);});
-$("menuBtn").onclick=()=>$("sidebar").classList.toggle("open");
-function showPage(p){document.querySelectorAll("[data-page]").forEach(s=>s.hidden=s.dataset.page!==p);
-  document.querySelectorAll("#nav button").forEach(b=>b.classList.toggle("active",b.dataset.page===p));
-  $("pageTitle").textContent=p==="One Click"?"One Click Recap":p;if(p==="Timeline")renderTimeline();}
+/* ---------- navigation ---------- */
+function go(page){
+  document.querySelectorAll("[data-page]").forEach(s=>s.hidden=s.dataset.page!==page);
+  document.querySelectorAll("[data-nav]").forEach(b=>b.classList.toggle("on",b.dataset.nav===page));
+  window.scrollTo(0,0);
+  if(page==="home")loadRecent();
+  if(page==="editor")renderEditor();
+  if(page==="thumbnail")prepThumbnail();
+  if(page==="settings")loadHealth();
+}
+document.querySelectorAll("[data-nav]").forEach(b=>b.onclick=()=>go(b.dataset.nav));
 
-// projects
-async function loadProjects(){projects=await api("/api/projects");renderProjects();}
-function projCard(p){const d=document.createElement("div");d.className="proj";
-  d.innerHTML=`<img alt="" src="/api/projects/${p.id}/media/thumb" onerror="this.style.display='none'">
-   <h4></h4><span class="badge">${p.status}</span>
-   <div class="muted">${fmtDur(p.video_info&&p.video_info.duration)} · ${new Date(p.created_at).toLocaleDateString()}</div>
-   <div class="muted">Modified ${new Date(p.updated_at).toLocaleString()}${p.last_error?`<br><span style="color:#ff9c9c">${esc(p.last_error)}</span>`:""}</div>`;
-  d.querySelector("h4").textContent=p.name;
-  const del=document.createElement("button");del.textContent="Delete";
-  del.onclick=async e=>{e.stopPropagation();if(confirm("Delete project?")){
-    await api("/api/projects/"+p.id,{method:"DELETE"});if(project&&project.id===p.id)project=null;loadProjects();}};
-  d.appendChild(del);d.onclick=()=>openProject(p);return d;}
-function renderProjects(){[$("projectGrid"),$("projectGrid2")].forEach(g=>{g.innerHTML="";
-  if(!projects.length)g.innerHTML='<p class="muted">No projects yet.</p>';
-  projects.forEach(p=>g.appendChild(projCard(p)));});}
-$("newProjectBtn").onclick=async()=>{try{
-  project=await api("/api/projects",{method:"POST",body:JSON.stringify({name:$("newName").value||"Untitled Project"})});
-  await loadProjects();openProject(project);showPage("Video");toast("Project created. Upload your movie.",true);
-}catch(e){toast(e.message);}};
-function openProject(p){project=p;$("projectName").textContent="📁 "+p.name+" · "+p.status;
-  if(p.has_video)$("player").src=`/api/projects/${p.id}/media/video`;
-  if(p.has_voice)$("voicePlayer").src=`/api/projects/${p.id}/media/voice`;
-  if(p.has_export){$("exportPlayer").src=`/api/projects/${p.id}/media/export`;
-    $("mp4Download").hidden=false;$("mp4Download").href=`/api/projects/${p.id}/download`;}
-  $("srtDownload").href=`/api/projects/${p.id}/subtitles.srt`;
-  renderVideoInfo();renderTranscript();$("scriptBox").value=p.script||"";scriptStats();
-  renderCues();showPage("Video");}
-function renderVideoInfo(){const i=project&&project.video_info;
-  $("videoInfo").innerHTML=i?`<b>${i.filename}</b><br>Duration ${fmtDur(i.duration)} · ${i.width}×${i.height}
-   · ${i.fps} fps · video ${i.video_codec} · audio ${i.audio_codec||"none"}
-   · ${(i.file_size/1048576).toFixed(1)} MB · aspect ${i.aspect_ratio}`:"No video yet.";}
+/* ---------- chips ---------- */
+function chipGroup(id,key,parse){
+  $(id).querySelectorAll("button").forEach(b=>b.onclick=()=>{
+    $(id).querySelectorAll("button").forEach(x=>x.classList.toggle("on",x===b));
+    state[key]=parse?parse(b):b.dataset[key];
+    if(key==="voice"){state.editorVoice=state.voice;syncEditorVoice();}
+  });
+}
+chipGroup("aspectChips","aspect");chipGroup("modeChips","mode");
+chipGroup("voiceChips","voice");chipGroup("speedChips","speed",b=>parseFloat(b.dataset.speed));
+function syncEditorVoice(){
+  $("editorVoiceChips").querySelectorAll("button").forEach(x=>
+    x.classList.toggle("on",x.dataset.voice===state.editorVoice));}
+$("editorVoiceChips").querySelectorAll("button").forEach(b=>b.onclick=()=>{
+  state.editorVoice=b.dataset.voice;syncEditorVoice();});
 
-// upload with progress + cancel
-let uploadXhr=null;
-function uploadFile(file){if(!needProject())return;
-  $("uploadWrap").hidden=false;const fd=new FormData();fd.append("file",file);
-  uploadXhr=new XMLHttpRequest();uploadXhr.open("POST",`/api/projects/${project.id}/upload`);
-  uploadXhr.upload.onprogress=e=>{if(e.lengthComputable)$("uploadBar").value=e.loaded/e.total*100;};
-  uploadXhr.onload=async()=>{$("uploadWrap").hidden=true;
-    if(uploadXhr.status>=400){let m="Upload failed";try{m=JSON.parse(uploadXhr.responseText).detail;}catch(_){}
-      toast(m);return;}
-    project=JSON.parse(uploadXhr.responseText);await loadProjects();openProject(project);
-    toast("Video uploaded and analyzed.",true);};
-  uploadXhr.onerror=()=>{$("uploadWrap").hidden=true;toast("Upload failed — network error.");};
-  uploadXhr.send(fd);}
-$("cancelUpload").onclick=()=>{if(uploadXhr)uploadXhr.abort();$("uploadWrap").hidden=true;};
-$("fileInput").onchange=e=>e.target.files[0]&&uploadFile(e.target.files[0]);
-const drop=$("drop");
-["dragover","dragleave","drop"].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault();
-  drop.classList.toggle("over",ev==="dragover");
-  if(ev==="drop"&&e.dataTransfer.files[0])uploadFile(e.dataTransfer.files[0]);}));
-$("speedSel").onchange=e=>$("player").playbackRate=parseFloat(e.target.value);
-$("player").ontimeupdate=()=>{const v=$("player");
-  $("timeLabel").textContent=fmtDur(v.currentTime)+" / "+fmtDur(v.duration);updateSubPreview();};
-function updateSubPreview(){if(!project)return;const t=$("player").currentTime;
-  const cue=(project.subtitles||[]).find(c=>t>=c.start&&t<c.end);
-  const el=$("subPreview");el.textContent=cue?cue.text:"";
-  el.style.fontSize=$("subSize").value+"px";
-  el.style.bottom=$("subPos").value==="bottom"?"7%":$("subPos").value==="top"?"auto":"45%";
-  el.style.top=$("subPos").value==="top"?"7%":"auto";
-  el.style.background=`rgba(0,0,0,${$("subBg").value})`;}
+/* ---------- wizard steps ---------- */
+function setStep(n){
+  document.querySelectorAll(".step").forEach(s=>s.hidden=+s.dataset.step!==n);
+  document.querySelectorAll("[data-pill]").forEach(p=>{
+    p.classList.toggle("on",+p.dataset.pill===n);
+    p.classList.toggle("done",+p.dataset.pill<n);});
+  if(n===3)renderSummary();
+  window.scrollTo(0,0);
+}
+function renderSummary(){
+  const p=state.project,info=(p&&p.video_info)||{};
+  $("summaryBox").innerHTML=
+    "🎞️ "+(info.filename||(p&&p.name)||"-")+" · "+fmtDur(info.duration)+"<br>"+
+    (state.mode==="recap"?"📖 အကျဉ်းချုပ် (Recap)":"🌐 ဘာသာပြန် (Translate)")+
+    " · 🎙️ "+state.voice+" "+state.speed+"× · 📐 "+state.aspect;
+}
 
-// jobs
-async function startJob(path,boxId,body){if(!needProject())return null;
-  try{const job=await api(path,{method:"POST",body:body?JSON.stringify(body):undefined});
-    currentJob=job;return pollJob(job.job_id,boxId);
-  }catch(e){toast(e.message);return null;}}
-async function pollJob(jid,boxId){const box=$(boxId);
-  while(true){const st=await api(`/api/projects/${project.id}/status`);
-    const job=st.jobs.find(j=>j.job_id===jid);if(!job)return null;
-    box.innerHTML=`<div class="job ${job.status}"><b>${job.kind}</b> — ${job.message}
-      <progress max="100" value="${job.progress}"></progress>
-      ${job.status==="processing"||job.status==="queued"?`<button onclick="cancelJob('${jid}')">Cancel</button>`:""}
-      ${job.status==="failed"?`<div>Fix the issue, then press the action button again to retry.</div>`:""}</div>`;
-    renderJobList(st.jobs);
-    if(["completed","failed","cancelled"].includes(job.status)){
-      project=st.project;refreshFromProject();
-      if(job.status==="completed")toast(job.kind+" complete.",true);
-      if(job.status==="failed")toast(job.message);
-      return job;}
-    await new Promise(r=>setTimeout(r,1200));}}
-window.cancelJob=async jid=>{await api("/api/jobs/"+jid+"/cancel",{method:"POST"});};
-function renderJobList(jobs){$("jobList").innerHTML=jobs.length?jobs.slice(-6).reverse().map(j=>
-  `<div class="job ${j.status}">${j.kind}: ${j.status} ${j.progress}% — ${j.message}</div>`).join(""):"No jobs yet.";}
-function refreshFromProject(){if(!project)return;$("projectName").textContent="📁 "+project.name+" · "+project.status;
-  renderVideoInfo();renderTranscript();
-  if(document.activeElement!==$("scriptBox"))$("scriptBox").value=project.script||"";
-  scriptStats();renderCues();
-  if(project.has_voice)$("voicePlayer").src=`/api/projects/${project.id}/media/voice?t=`+Date.now();
-  if(project.has_export){$("exportPlayer").src=`/api/projects/${project.id}/media/export?t=`+Date.now();
-    $("mp4Download").hidden=false;$("mp4Download").href=`/api/projects/${project.id}/download`;}
-  loadProjects();}
+/* ---------- step 1: upload ---------- */
+$("fileInput").onchange=e=>{const f=e.target.files[0];if(f)uploadFile(f);};
+$("toStep2").onclick=()=>setStep(2);
+function uploadFile(file){
+  $("dropText").textContent=file.name;
+  $("uploadBox").hidden=false;$("fileInfo").hidden=true;$("toStep2").disabled=true;
+  $("uploadBar").style.width="0%";$("uploadText").textContent="Project ဖွင့်နေပါတယ်…";
+  api("/api/projects",{method:"POST",body:JSON.stringify({name:file.name.replace(/\.[^.]+$/,"")})})
+  .then(p=>{
+    state.project=p;
+    const fd=new FormData();fd.append("file",file);
+    const xhr=new XMLHttpRequest();
+    xhr.open("POST",`/api/projects/${p.id}/upload`);
+    xhr.upload.onprogress=ev=>{if(ev.lengthComputable){
+      const pct=Math.round(ev.loaded/ev.total*100);
+      $("uploadBar").style.width=pct+"%";
+      $("uploadText").textContent="Video တင်နေပါတယ် "+pct+"%";}};
+    xhr.onload=()=>{
+      let d=null;try{d=JSON.parse(xhr.responseText);}catch(_){}
+      if(xhr.status>=200&&xhr.status<300&&d){
+        state.project=d;$("uploadBox").hidden=true;
+        const info=d.video_info||{};
+        $("fileInfo").hidden=false;
+        $("fileInfo").innerHTML="✅ <b>"+(info.filename||file.name)+"</b><br>"+
+          "⏱️ "+fmtDur(info.duration)+" · 💾 "+fmtSize(file.size)+
+          (info.width?" · 📐 "+info.width+"×"+info.height:"");
+        $("toStep2").disabled=false;toast("Video တင်ပြီးပါပြီရှင် ✅");
+      }else{
+        $("uploadText").textContent="❌ "+((d&&d.detail)||"Upload မရပါ။ ထပ်စမ်းပါ။");
+      }};
+    xhr.onerror=()=>{$("uploadText").textContent="❌ အင်တာနက် ပြတ်သွားပါတယ်။ ထပ်စမ်းပါ။";};
+    xhr.send(fd);
+  }).catch(err=>{$("uploadText").textContent="❌ "+err.message;});
+}
 
-// transcript editor
-function segRow(s){const d=document.createElement("div");d.className="seg";
-  d.innerHTML=`<input type="number" step="0.1" class="st" value="${s.start}">
-   <input type="number" step="0.1" class="en" value="${s.end}">
-   <input type="text" class="sp" placeholder="speaker" value="${(s.speaker||"").replace(/"/g,"&quot;")}" style="width:90px">
-   <textarea rows="2" class="tx"></textarea>
-   <button class="split">Split</button><button class="merge">Merge↓</button><button class="del">✕</button>`;
-  d.querySelector(".tx").value=s.text||"";
-  d.querySelector(".del").onclick=()=>d.remove();
-  d.querySelector(".split").onclick=()=>{const t=d.querySelector(".tx").value,mid=Math.floor(t.length/2);
-    const st=parseFloat(d.querySelector(".st").value),en=parseFloat(d.querySelector(".en").value);
-    d.querySelector(".tx").value=t.slice(0,mid);d.querySelector(".en").value=((st+en)/2).toFixed(1);
-    d.after(segRow({start:(st+en)/2,end:en,text:t.slice(mid),speaker:""}));};
-  d.querySelector(".merge").onclick=()=>{const n=d.nextElementSibling;if(!n)return;
-    d.querySelector(".tx").value+=" "+n.querySelector(".tx").value;
-    d.querySelector(".en").value=n.querySelector(".en").value;n.remove();};
-  return d;}
-function renderTranscript(){const l=$("transcriptList");l.innerHTML="";
-  (project?project.transcript||[]:[]).forEach(s=>l.appendChild(segRow(s)));}
-$("addSegBtn").onclick=()=>$("transcriptList").appendChild(segRow({start:0,end:5,text:"",speaker:""}));
-$("saveTranscriptBtn").onclick=async()=>{if(!needProject())return;
-  const segments=[...$("transcriptList").children].map(d=>({
-    start:parseFloat(d.querySelector(".st").value)||0,end:parseFloat(d.querySelector(".en").value)||0,
-    speaker:d.querySelector(".sp").value,text:d.querySelector(".tx").value}));
-  try{project=await api(`/api/projects/${project.id}/transcript`,{method:"PUT",body:JSON.stringify({segments})});
-    toast("Transcript saved.",true);}catch(e){toast(e.message);}};
-$("transcribeBtn").onclick=()=>startJob(`/api/projects/${project.id}/transcribe`,"jobBox1");
-$("extractBtn").onclick=()=>startJob(`/api/projects/${project.id}/extract-audio`,"jobBox1");
-
-// recap script
-["Cinematic","Fast Viral","Emotional","Mystery","Action","Romance","Revenge","Documentary"]
- .forEach(s=>$("styleSel").add(new Option(s)));
-[["generate","✨ Generate"],["regenerate","Regenerate"],["improve","Improve"],["shorten","Shorten"],
- ["expand","Expand"],["dramatic","More Dramatic"],["conversational","More Conversational"]]
- .forEach(([a,label])=>{const b=document.createElement("button");b.textContent=label;
-   if(a==="generate")b.className="primary";
-   b.onclick=async()=>{await saveScript();
-     startJob(`/api/projects/${project.id}/recap`,"jobBox2",
-       {style:$("styleSel").value,intensity:$("intensitySel").value,length:$("lengthSel").value,action:a});};
-   $("recapActions").appendChild(b);});
-function scriptStats(){const t=$("scriptBox").value;
-  const words=t.trim()?t.trim().split(/\s+/).length:0;
-  $("scriptStats").textContent=`${t.length} characters · ${words} words · est. narration ${fmtDur(t.length/11)} at 1.3×`;}
-let saveTimer=null;
-async function saveScript(){if(!project)return;
-  project=await api(`/api/projects/${project.id}/recap`,{method:"PUT",
-    body:JSON.stringify({script:$("scriptBox").value})});
-  $("autosaveLabel").textContent="Autosaved "+new Date().toLocaleTimeString();}
-$("scriptBox").addEventListener("input",()=>{scriptStats();
-  clearTimeout(saveTimer);saveTimer=setTimeout(()=>saveScript().catch(e=>toast(e.message)),900);});
-$("copyScriptBtn").onclick=()=>navigator.clipboard.writeText($("scriptBox").value)
-  .then(()=>toast("Script copied.",true));
-
-// voiceover + audio
-$("voiceSpeed").oninput=e=>$("voiceSpeedVal").textContent=parseFloat(e.target.value).toFixed(2)+"×";
-[["origVol","origVolVal"],["voiceVol","voiceVolVal"],["bgmVol","bgmVolVal"]]
- .forEach(([a,b])=>$(a).oninput=e=>$(b).textContent=e.target.value+"%");
-$("voiceBtn").onclick=async()=>{await saveScript();
-  startJob(`/api/projects/${project.id}/voiceover`,"jobBox3",
-    {voice:$("voiceSel").value,speed:parseFloat($("voiceSpeed").value),
-     volume:parseInt($("voiceVol").value)});};
-$("bgmInput").onchange=async e=>{if(!needProject()||!e.target.files[0])return;
-  const fd=new FormData();fd.append("file",e.target.files[0]);
-  const r=await fetch(`/api/projects/${project.id}/bgm`,{method:"POST",body:fd});
-  if(!r.ok){toast("BGM upload failed.");return;}project=await r.json();toast("BGM uploaded.",true);};
-
-// subtitles
-function cueRow(c){const d=document.createElement("div");d.className="seg";
-  d.innerHTML=`<input type="number" step="0.1" class="st" value="${c.start}">
-   <input type="number" step="0.1" class="en" value="${c.end}">
-   <textarea rows="2" class="tx"></textarea>
-   <button class="split">Split</button><button class="merge">Merge↓</button><button class="del">✕</button>`;
-  d.querySelector(".tx").value=c.text||"";
-  d.querySelector(".del").onclick=()=>d.remove();
-  d.querySelector(".split").onclick=()=>{const t=d.querySelector(".tx").value,mid=Math.floor(t.length/2);
-    const st=parseFloat(d.querySelector(".st").value),en=parseFloat(d.querySelector(".en").value);
-    d.querySelector(".tx").value=t.slice(0,mid);d.querySelector(".en").value=((st+en)/2).toFixed(1);
-    d.after(cueRow({start:(st+en)/2,end:en,text:t.slice(mid)}));};
-  d.querySelector(".merge").onclick=()=>{const n=d.nextElementSibling;if(!n)return;
-    d.querySelector(".tx").value+=" "+n.querySelector(".tx").value;
-    d.querySelector(".en").value=n.querySelector(".en").value;n.remove();};
-  return d;}
-function renderCues(){const l=$("cueList");l.innerHTML="";
-  (project?project.subtitles||[]:[]).forEach(c=>l.appendChild(cueRow(c)));}
-$("addCueBtn").onclick=()=>$("cueList").appendChild(cueRow({start:0,end:3,text:""}));
-$("genSubsBtn").onclick=async()=>{if(!needProject())return;await saveScript();
-  try{project=await api(`/api/projects/${project.id}/subtitles`,{method:"POST"});
-    renderCues();toast("Subtitles generated.",true);}catch(e){toast(e.message);}};
-$("saveSubsBtn").onclick=async()=>{if(!needProject())return;
-  const cues=[...$("cueList").children].map(d=>({
-    start:parseFloat(d.querySelector(".st").value)||0,end:parseFloat(d.querySelector(".en").value)||0,
-    text:d.querySelector(".tx").value}));
-  try{project=await api(`/api/projects/${project.id}/subtitles`,{method:"PUT",
-    body:JSON.stringify({cues,style:{size:parseInt($("subSize").value),
-      position:$("subPos").value,bg_opacity:parseFloat($("subBg").value)}})});
-    toast("Subtitles saved.",true);}catch(e){toast(e.message);}};
-["subSize","subPos","subBg"].forEach(id=>$(id).addEventListener("input",updateSubPreview));
-
-// timeline
-function renderTimeline(){const tl=$("timeline");if(!project||!project.video_info){
-    tl.innerHTML='<p class="muted">Upload a video first.</p>';return;}
-  const dur=project.video_info.duration||1,pc=t=>Math.min(100,t/dur*100)+"%";
-  const lane=(label,clips)=>`<div class="track"><b>${label}</b><div class="lane">${clips}</div></div>`;
-  tl.innerHTML=`<div id="playhead" style="left:calc(94px + ${pc($("player").currentTime)})"></div>`+
-   lane("VIDEO",`<div class="clip" style="left:0;width:100%">${project.video_info.filename}</div>`)+
-   lane("VOICEOVER",project.has_voice?`<div class="clip voice" style="left:0;width:60%">voice.mp3</div>`:"")+
-   lane("SUBTITLE",(project.subtitles||[]).map(c=>
-     `<div class="clip sub" style="left:${pc(c.start)};width:${pc(c.end-c.start)}">${c.text}</div>`).join(""))+
-   lane("BGM",project.bgm_file?`<div class="clip" style="left:0;width:100%">bgm</div>`:"");
-  tl.querySelectorAll(".lane").forEach(l=>l.onclick=e=>{const r=l.getBoundingClientRect();
-    $("player").currentTime=(e.clientX-r.left)/r.width*dur;renderTimeline();});}
-$("tlPlay").onclick=()=>{const v=$("player");v.paused?v.play():v.pause();
-  $("tlPlay").textContent=v.paused?"▶ Play":"⏸ Pause";};
-setInterval(()=>{if(!$("timeline").offsetParent)return;
-  $("tlTime").textContent=($("player").currentTime||0).toFixed(1)+"s";},500);
-
-// export
-$("renderBtn").onclick=()=>{if(!needProject())return;
-  startJob(`/api/projects/${project.id}/render`,"jobBox4",{
-    resolution:$("resSel").value,aspect:$("aspectSel").value,fps:parseInt($("fpsSel").value),
-    trim_start:parseFloat($("trimStart").value)||0,
-    trim_end:$("trimEnd").value?parseFloat($("trimEnd").value):null,
-    original_volume:parseInt($("origVol").value),voice_volume:parseInt($("voiceVol").value),
-    bgm_on:!!(project&&project.bgm_file),bgm_volume:parseInt($("bgmVol").value),
-    burn_subtitles:$("burnSubs").checked});};
-
-
-// ---------- One Click Recap (default simple flow) ----------
-let ocBusy=false;
-$("ocFile").onchange=e=>{const f=e.target.files[0];
-  $("ocFileName").textContent=f?("🎬 "+f.name+" · "+(f.size/1048576).toFixed(1)+" MB"):"Video မရွေးရသေးပါ";};
-const OC_RANGES=[[0,15],[15,45],[45,70],[70,78],[78,101]]; // progress range per checklist step
-function ocRenderSteps(progress,status){
-  $("ocSteps").hidden=false;
-  document.querySelectorAll("#ocSteps li").forEach((li,i)=>{
-    const [lo,hi]=OC_RANGES[i];li.className="";
-    if(status==="completed"||progress>=hi)li.className="done";
-    else if(progress>=lo)li.className=(status==="failed")?"error":"active";
-  });}
-$("ocBtn").onclick=async()=>{
-  if(ocBusy)return;
-  const file=$("ocFile").files[0];
-  if(!file){toast("Video အရင် ရွေးပေးပါရှင် ကိုကို။");return;}
-  ocBusy=true;$("ocBtn").disabled=true;$("ocError").hidden=true;$("ocResult").hidden=true;
-  ocRenderSteps(0,"processing");
+/* ---------- step 3 -> generate ---------- */
+$("generateBtn").onclick=async()=>{
+  if(!state.project)return toast("Video အရင် ရွေးပေးပါ");
+  setStep(4);resetChecklist();
+  $("resultBox").hidden=true;$("jobError").hidden=true;
+  $("step4Title").textContent="⏳ လုပ်နေပါတယ်…";
+  setCheck("upload","done");setCheck("script","active");
   try{
-    // 1) create project + upload with progress
-    const proj=await api("/api/projects",{method:"POST",
-      body:JSON.stringify({name:file.name.replace(/\.[^.]+$/,"")||"One Click Recap"})});
-    project=proj;
-    await new Promise((resolve,reject)=>{
-      const fd=new FormData();fd.append("file",file);
-      const xhr=new XMLHttpRequest();xhr.open("POST",`/api/projects/${proj.id}/upload`);
-      $("ocUploadWrap").hidden=false;
-      xhr.upload.onprogress=e=>{if(e.lengthComputable){
-        const pct=Math.round(e.loaded/e.total*100);
-        $("ocUploadBar").value=pct;$("ocUploadPct").textContent=pct+"%";}};
-      xhr.onload=()=>{$("ocUploadWrap").hidden=true;
-        if(xhr.status>=400){let m="Video တင်လို့ မရပါ။ ထပ်စမ်းပါ။";
-          try{m=JSON.parse(xhr.responseText).detail||m;}catch(_){}reject(new Error(m));}
-        else{project=JSON.parse(xhr.responseText);resolve();}};
-      xhr.onerror=()=>{$("ocUploadWrap").hidden=true;
-        reject(new Error("အင်တာနက် ချိတ်ဆက်မှု ပြတ်သွားပါတယ်။ ထပ်စမ်းကြည့်ပါ။"));};
-      xhr.send(fd);});
-    // 2) start one-click job + poll checklist
-    const job=await api(`/api/projects/${proj.id}/oneclick`,{method:"POST",
-      body:JSON.stringify({voice:$("ocVoice").value,speed:1.3})});
-    while(true){
-      const st=await api(`/api/projects/${proj.id}/status`);
-      const j=st.jobs.find(x=>x.job_id===job.job_id);if(!j)throw new Error("Job ပျောက်သွားပါတယ်။ ထပ်စမ်းပါ။");
-      ocRenderSteps(j.progress||0,j.status);
-      if(j.status==="completed"){
-        project=st.project;
-        $("ocPlayer").src=`/api/projects/${proj.id}/media/export?t=`+Date.now();
-        $("ocDownload").href=`/api/projects/${proj.id}/download`;
-        $("ocScript").value=project.script||"";
-        $("ocResult").hidden=false;loadProjects();
-        toast("ပြီးပါပြီရှင် ကိုကို။ Recap video ရပါပြီ။",true);break;}
-      if(j.status==="failed"||j.status==="cancelled"){
-        throw new Error(j.message||"မအောင်မြင်ပါ။ ထပ်စမ်းကြည့်ပါ။");}
-      await new Promise(r=>setTimeout(r,1500));}
-  }catch(e){
-    document.querySelectorAll("#ocSteps li.active").forEach(li=>li.className="error");
-    const box=$("ocError");box.textContent="⚠ "+e.message;box.hidden=false;toast(e.message);
-  }finally{ocBusy=false;$("ocBtn").disabled=false;}
+    const job=await api(`/api/projects/${state.project.id}/oneclick`,{method:"POST",
+      body:JSON.stringify({voice:state.voice,speed:state.speed,mode:state.mode,
+        aspect:state.aspect,subtitles:$("optSubs").checked,
+        original_audio:$("optOrig").checked})});
+    pollJob(job.job_id,onRecapDone,onRecapFail);
+  }catch(err){onRecapFail(err.message);}
+};
+function resetChecklist(){
+  document.querySelectorAll("#checklist li").forEach(li=>{
+    li.className="";li.querySelector(".ic").textContent="○";});
+  $("jobBar").style.width="0%";$("renderPct").textContent="";
+}
+function setCheck(k,cls){
+  const li=document.querySelector(`#checklist li[data-k="${k}"]`);if(!li)return;
+  li.className=cls;
+  li.querySelector(".ic").textContent=cls==="done"?"✓":cls==="active"?"◌":cls==="error"?"!":"○";
+}
+function updateChecklist(job){
+  const p=job.progress||0,m=job.message||"";
+  $("jobBar").style.width=p+"%";
+  setCheck("upload","done");
+  setCheck("script",p>=45?"done":"active");
+  setCheck("voice",p>=70?"done":p>=45?"active":"");
+  setCheck("subs",p>=78?"done":p>=70?"active":"");
+  setCheck("render",p>=100?"done":p>=78?"active":"");
+  const pct=m.match(/(\d+)%/);
+  $("renderPct").textContent=(p>=78&&pct)?pct[1]+"%":"";
+}
+function pollJob(jobId,onDone,onFail){
+  clearInterval(state.poll);
+  state.poll=setInterval(async()=>{
+    try{
+      const st=await api(`/api/projects/${state.project.id}/status`);
+      const job=st.jobs.find(j=>j.job_id===jobId)||st.jobs[st.jobs.length-1];
+      if(!job)return;
+      updateChecklist(job);
+      if(job.status==="completed"){clearInterval(state.poll);
+        state.project=st.project;onDone(st.project);}
+      else if(job.status==="failed"||job.status==="cancelled"){
+        clearInterval(state.poll);onFail(job.message||"မရပါ။ ထပ်စမ်းပါ။");}
+    }catch(_){/* transient network; keep polling */}
+  },2500);
+}
+function onRecapDone(p){
+  ["upload","script","voice","subs","render"].forEach(k=>setCheck(k,"done"));
+  $("jobBar").style.width="100%";
+  $("step4Title").textContent="🎉 ပြီးပါပြီ ကိုကို";
+  const v=$("resultVideo");
+  v.src=`/api/projects/${p.id}/media/export?t=`+Date.now();
+  $("dlMp4").href=`/api/projects/${p.id}/download`;
+  $("dlSrt").href=`/api/projects/${p.id}/subtitles.srt`;
+  $("scriptView").value=p.script||"";
+  $("captionOptions").innerHTML="";
+  $("resultBox").hidden=false;
+  toast("Recap video ပြီးပါပြီရှင် 🎉");
+}
+function onRecapFail(msg){
+  $("step4Title").textContent="❌ မရပါ";
+  const active=document.querySelector("#checklist li.active");
+  if(active)setCheck(active.dataset.k,"error");
+  const e=$("jobError");e.hidden=false;
+  e.textContent=msg+" — နောက်ပြန်ပြီး Generate ထပ်နှိပ်ကြည့်ပါ။";
+}
+$("againBtn").onclick=()=>{
+  state.project=null;$("fileInput").value="";
+  $("dropText").textContent="နှိပ်ပြီး video ရွေးပါ";
+  $("fileInfo").hidden=true;$("toStep2").disabled=true;setStep(1);};
+
+/* ---------- caption ---------- */
+$("copyCaption").onclick=async()=>{
+  const t=$("ownCaption").value.trim();
+  if(!t)return toast("Caption အရင် ရေးပါ");
+  try{await navigator.clipboard.writeText(t);toast("Caption ကူးပြီးပါပြီရှင် 📋");}
+  catch(_){$("ownCaption").select();document.execCommand("copy");toast("Caption ကူးပြီးပါပြီရှင် 📋");}
+};
+$("aiCaption").onclick=async()=>{
+  if(!state.project)return toast("Recap အရင် ထုတ်ပါ");
+  const btn=$("aiCaption");btn.disabled=true;btn.textContent="⏳ ထုတ်နေပါတယ်…";
+  try{
+    const d=await api(`/api/projects/${state.project.id}/caption`,{method:"POST",body:"{}"});
+    const box=$("captionOptions");box.innerHTML="";
+    (d.captions||[]).forEach(c=>{
+      const b=document.createElement("button");b.className="caption-opt";b.textContent=c;
+      b.onclick=async()=>{$("ownCaption").value=c;
+        try{await navigator.clipboard.writeText(c);}catch(_){}
+        toast("Caption ကူးပြီးပါပြီရှင် 📋");};
+      box.appendChild(b);});
+    if(!(d.captions||[]).length)toast("Caption မရပါ။ ထပ်စမ်းပါ။");
+  }catch(err){toast("❌ "+err.message);}
+  btn.disabled=false;btn.textContent="🤖 AI Caption ထုတ်မယ်";
 };
 
-// boot
-(async()=>{try{const h=await api("/api/health");
-  const txt=`FFmpeg ${h.ffmpeg?"✓":"✕ missing"}<br>Gemini ${h.gemini_configured?"✓":"— no key"}<br>Groq ${h.groq_configured?"✓":"— no key"}`;
-  $("health").innerHTML=txt;$("settingsHealth").innerHTML=txt;
-  await loadProjects();showPage("One Click");
-}catch(e){toast("Cannot reach server: "+e.message);}})();
+/* ---------- home: recent ---------- */
+async function loadRecent(){
+  try{
+    const list=await api("/api/projects");
+    const box=$("recentList");
+    if(!list.length){box.textContent="မရှိသေးပါဘူးရှင်";return;}
+    box.innerHTML="";
+    list.slice(0,8).forEach(p=>{
+      const d=document.createElement("div");d.className="recent-item";
+      const name=document.createElement("span");
+      name.textContent="🎞️ "+p.name;
+      const badge=document.createElement("span");badge.className="badge";
+      badge.textContent=p.status==="Exported"?"✅ ပြီးပြီ":p.status;
+      d.append(name,badge);
+      d.onclick=()=>{state.project=p;
+        if(p.script)$("scriptView").value=p.script;
+        toast("Project ရွေးပြီးပါပြီရှင် — Editor/Thumbnail သုံးလို့ရပါပြီ");
+        go(p.status==="Exported"?"editor":"recap");};
+      box.appendChild(d);});
+  }catch(_){$("recentList").textContent="Server နဲ့ ချိတ်လို့ မရသေးပါ"; }
+}
+
+/* ---------- editor ---------- */
+function renderEditor(){
+  const box=$("editorRows");box.innerHTML="";
+  const lines=((state.project&&state.project.script)||"").split("\n").filter(l=>l.trim());
+  if(!lines.length){
+    box.innerHTML='<p class="muted">Script မရှိသေးပါဘူးရှင်။ Recap အရင် ထုတ်ပါ၊ ဒါမှမဟုတ် စာကြောင်း ထည့်ပြီး ရေးပါ။</p>';
+  }
+  lines.forEach(l=>box.appendChild(editorRow(l)));
+  syncEditorVoice();
+}
+function editorRow(text){
+  const d=document.createElement("div");d.className="editor-row";
+  const ta=document.createElement("textarea");ta.rows=2;ta.value=text||"";
+  ta.placeholder="စာကြောင်း ရေးပါ…";
+  const del=document.createElement("button");del.className="del";del.textContent="🗑";
+  del.onclick=()=>d.remove();
+  d.append(ta,del);return d;
+}
+$("addLine").onclick=()=>$("editorRows").appendChild(editorRow(""));
+$("rerenderBtn").onclick=async()=>{
+  if(!state.project||!state.project.has_video&&!state.project.video_file)
+    return toast("Recap video အရင် ထုတ်ပါ");
+  const lines=[...$("editorRows").querySelectorAll("textarea")]
+    .map(t=>t.value.trim()).filter(Boolean);
+  if(!lines.length)return toast("Script စာကြောင်း ထည့်ပေးပါ");
+  $("editorError").hidden=true;$("editorResult").hidden=true;
+  $("editorBarWrap").hidden=false;$("editorBar").style.width="5%";
+  $("editorStatus").textContent="အသံထုတ်နေပါတယ်…";
+  $("rerenderBtn").disabled=true;
+  try{
+    const job=await api(`/api/projects/${state.project.id}/rerender`,{method:"POST",
+      body:JSON.stringify({script:lines.join("\n"),voice:state.editorVoice,
+        speed:state.speed,aspect:state.aspect,
+        subtitles:true,original_audio:true})});
+    pollJob(job.job_id,p=>{
+      $("editorBar").style.width="100%";
+      $("editorStatus").textContent="🎉 ပြီးပါပြီ";
+      $("editorVideo").src=`/api/projects/${p.id}/media/export?t=`+Date.now();
+      $("editorDl").href=`/api/projects/${p.id}/download`;
+      $("editorResult").hidden=false;$("rerenderBtn").disabled=false;
+      if(p.script)$("scriptView").value=p.script;
+    },msg=>{
+      $("editorStatus").textContent="";
+      const e=$("editorError");e.hidden=false;e.textContent=msg;
+      $("rerenderBtn").disabled=false;
+    });
+    // mirror progress into editor bar
+    const iv=setInterval(async()=>{
+      try{const st=await api(`/api/projects/${state.project.id}/status`);
+        const j=st.jobs.find(x=>x.job_id===job.job_id);
+        if(j){$("editorBar").style.width=(j.progress||0)+"%";
+          $("editorStatus").textContent=j.message||"";
+          if(j.status==="completed"||j.status==="failed")clearInterval(iv);}
+      }catch(_){}
+    },2500);
+  }catch(err){
+    const e=$("editorError");e.hidden=false;e.textContent=err.message;
+    $("rerenderBtn").disabled=false;
+  }
+};
+
+/* ---------- thumbnail ---------- */
+function prepThumbnail(){
+  const p=state.project;
+  if(p&&p.video_info){
+    $("thumbHint").textContent="🎞️ "+(p.video_info.filename||p.name)+" · "+fmtDur(p.video_info.duration);
+    $("thumbAt").max=Math.max(1,Math.floor(p.video_info.duration||60));
+    if(!$("thumbTitle").value&&p.script)
+      $("thumbTitle").value=p.script.split("\n")[0].slice(0,60);
+  }else{
+    $("thumbHint").textContent="Recap အရင် ထုတ်ပါ၊ ပြီးမှ poster ထုတ်လို့ရပါမယ်ရှင်";
+  }
+}
+$("thumbAt").oninput=e=>$("thumbAtVal").textContent=e.target.value;
+$("thumbBtn").onclick=async()=>{
+  if(!state.project)return toast("Recap အရင် ထုတ်ပါ");
+  const btn=$("thumbBtn");btn.disabled=true;btn.textContent="⏳ Poster ထုတ်နေပါတယ်…";
+  $("thumbError").hidden=true;
+  try{
+    const d=await api(`/api/projects/${state.project.id}/thumbnail`,{method:"POST",
+      body:JSON.stringify({title:$("thumbTitle").value.trim(),
+        at_seconds:parseFloat($("thumbAt").value),style:"gold"})});
+    const url=d.poster+"?t="+Date.now();
+    $("thumbImg").src=url;$("thumbDl").href=url;
+    $("thumbResult").hidden=false;toast("Poster ပြီးပါပြီရှင် 🖼");
+  }catch(err){
+    const e=$("thumbError");e.hidden=false;e.textContent=err.message;
+  }
+  btn.disabled=false;btn.textContent="🖼 Poster ထုတ်မယ်";
+};
+
+/* ---------- settings ---------- */
+async function loadHealth(){
+  const box=$("healthBox");box.textContent="စစ်နေပါတယ်…";
+  try{
+    const h=await api("/api/health");
+    const yn=b=>b?"✅":"❌";
+    box.innerHTML="Server: "+yn(h.ok)+" အလုပ်လုပ်နေပါတယ်<br>"+
+      "FFmpeg: "+yn(h.ffmpeg)+"<br>"+
+      "Gemini key: "+yn(h.gemini_configured)+(h.gemini_configured?"":" — Render Environment မှာ GEMINI_API_KEY ထည့်ပါ")+"<br>"+
+      "Groq key: "+yn(h.groq_configured)+(h.groq_configured?"":" — မရှိလည်း Gemini နဲ့ ရပါတယ်ရှင်");
+  }catch(err){box.textContent="❌ Server နဲ့ ချိတ်လို့ မရပါ — "+err.message;}
+}
+$("healthBtn").onclick=loadHealth;
+
+go("home");setStep(1);

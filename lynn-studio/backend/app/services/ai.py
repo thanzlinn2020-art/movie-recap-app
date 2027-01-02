@@ -49,7 +49,7 @@ def clean_narration(text):
     return "\n".join(l.strip() for l in text.splitlines() if l.strip())
 
 def generate_recap(source_text, style="Cinematic", intensity="Medium", length="Medium",
-                   action="generate", current_script=""):
+                   action="generate", current_script="", mode="recap"):
     if style not in STYLES: style = "Cinematic"
     length_hint = {"Short":"about 40% of the source length","Medium":"about 70% of the source length",
                    "Long":"close to the full source length"}.get(length,"a suitable length")
@@ -61,8 +61,14 @@ def generate_recap(source_text, style="Cinematic", intensity="Medium", length="M
     base = current_script if (action != "generate" and current_script.strip()) else source_text
     if not base.strip():
         raise AIError("No transcript or script yet. Transcribe first or paste the story/script manually.")
+    if mode == "translate":
+        task = ("Translate the dialogue/story faithfully into natural spoken Burmese narration, "
+                "line by line in the same order. Keep every important line of dialogue and its meaning. "
+                "Do not summarize or skip scenes.")
+    else:
+        task = action_hint
     prompt = f"""You are a professional Burmese movie-recap narrator.
-{action_hint}
+{task}
 Style: {style}. Narration intensity: {intensity}. Length: {length_hint}.
 Rules:
 - Myanmar Unicode only. Never Zawgyi, never English, never another script.
@@ -83,13 +89,17 @@ Output ONLY the Burmese narration lines."""
     return out
 
 
-def recap_from_audio(audio_path):
+def recap_from_audio(audio_path, mode="recap"):
     """Fallback when Groq fails: Gemini listens to the audio and writes the recap directly."""
     with open(audio_path, "rb") as f:
         audio = f.read()
     if len(audio) > 18 * 1024 * 1024:
         raise AIError("အသံဖိုင် ကြီးလွန်းပါတယ်။ video တိုတို ဖြတ်ပြီး ထပ်စမ်းပါ။ (Audio too large for Gemini.)")
-    prompt = """Listen to this movie audio carefully, in chronological order, and write a Burmese movie-recap narration script from what actually happens in it.
+    task = ("translate the dialogue faithfully into natural spoken Burmese narration, line by line "
+            "in the same order, keeping every important line and its meaning; do not summarize or skip scenes"
+            if mode == "translate" else
+            "write a Burmese movie-recap narration script from what actually happens in it")
+    prompt = f"""Listen to this movie audio carefully, in chronological order, and {task}.
 Rules:
 - Myanmar Unicode only. Never Zawgyi, never English, never another script.
 - Natural spoken Burmese like a real recap narrator, NOT textbook/formal, NOT word-for-word translation.
@@ -137,3 +147,28 @@ def transcribe_groq(audio_path):
         segs = [{"start":0,"end":0,"text":data["text"]}]
     return [{"id":i+1,"start":float(s.get("start",0)),"end":float(s.get("end",0)),
              "text":str(s.get("text","")).strip(),"speaker":""} for i,s in enumerate(segs)]
+
+
+def generate_captions(script):
+    """3 TikTok caption options (Burmese hook + hashtags) from the recap script."""
+    if not (script or "").strip():
+        raise AIError("Script မရှိသေးပါ။ Recap အရင် ထုတ်ပါ။ (No script yet.)")
+    prompt = f"""Based on this Burmese movie-recap script, write exactly 3 short TikTok caption options in Myanmar Unicode.
+Rules:
+- Each option on its own line, numbered 1. 2. 3.
+- Each: one catchy hook sentence that makes viewers curious, then 3-5 hashtags (mix Burmese and English like #movierecap #fyp).
+- No markdown, no extra explanation.
+Script:
+---
+{script[:4000]}
+---
+Output ONLY the 3 numbered caption lines."""
+    out = gemini_text(prompt)
+    caps = []
+    for line in out.splitlines():
+        line = re.sub(r"^\s*\d+[.)]\s*", "", line).strip()
+        if len(line) >= 8:
+            caps.append(line)
+    if not caps:
+        raise AIError("Caption ထုတ်လို့ မရပါ။ ထပ်စမ်းကြည့်ပါ။ (No captions returned.)")
+    return caps[:3]

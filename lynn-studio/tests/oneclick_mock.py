@@ -15,7 +15,7 @@ from app.services import ai
 def groq_403(path):
     raise ai.AIError("Transcription error (403). Check GROQ_API_KEY/quota and retry.")
 ai.transcribe_groq = groq_403
-ai.recap_from_audio = lambda path: (
+ai.recap_from_audio = lambda path, mode="recap": (
     "ဒီဇာတ်လမ်းက အစမှာတင် စိတ်ဝင်စားဖို့ ကောင်းနေပါတယ်\n"
     "မိန်းကလေးတစ်ယောက်က အမှန်တရားကို ရှာဖွေနေပါတယ်\n"
     "နောက်ဆုံးမှာ သူမ အောင်မြင်သွားပါတယ်")
@@ -55,7 +55,7 @@ try:
     p = main.load(pid)
     assert p["status"] == "Exported", p["status"]
     assert "မိန်းကလေး" in p["script"]
-    assert len(p["subtitles"]) == 3, p["subtitles"]
+    assert len(p["subtitles"]) >= 3, p["subtitles"]  # long lines split into cues
     export = main.pdir(pid) / "export.mp4"
     assert export.exists() and export.stat().st_size > 0
     info = main.video.probe_video(str(export))
@@ -63,6 +63,41 @@ try:
           round(info["duration"], 1), "s", export.stat().st_size, "bytes")
     assert (info["width"], info["height"]) == (720, 1280)
     assert info["duration"] <= 4.6, "trimmed to narration length"
+    # --- rerender with edited script (Editor flow) ---
+    job = main.rerender(pid, main.RerenderIn(
+        script="ပြင်ထားတဲ့ စာကြောင်း တစ်ကြောင်းပါ\nနောက်တစ်ကြောင်းလည်း ပါပါတယ်",
+        voice="Nilar", speed=1.3, aspect="1:1"))
+    for _ in range(120):
+        j = main.JOBS[job["job_id"]]
+        if j["status"] in ("completed", "failed", "cancelled"):
+            break
+        time.sleep(0.5)
+    print("rerender:", j["status"], j["message"])
+    assert j["status"] == "completed", j["message"]
+    info = main.video.probe_video(str(export))
+    assert (info["width"], info["height"]) == (720, 720), info
+    assert "ပြင်ထားတဲ့" in main.load(pid)["script"]
+
+    # --- thumbnail poster PNG ---
+    out = main.thumbnail(pid, main.ThumbnailIn(title="သူမရဲ့ လျှို့ဝှက်ချက်", at_seconds=1.0))
+    poster = main.pdir(pid) / "poster.png"
+    assert out["ok"] and poster.exists() and poster.stat().st_size > 1000
+    from PIL import Image
+    assert Image.open(poster).size == (720, 1280)
+    print("poster:", poster.stat().st_size, "bytes")
+
+    # --- caption without Gemini key: clear error ---
+    import os
+    saved = os.environ.pop("GEMINI_API_KEY", None)
+    try:
+        try:
+            main.caption(pid)
+            raise AssertionError("caption should fail without key")
+        except main.HTTPException as e:
+            assert "GEMINI_API_KEY" in e.detail, e.detail
+            print("caption no-key error OK:", e.detail[:60])
+    finally:
+        if saved: os.environ["GEMINI_API_KEY"] = saved
     print("ONECLICK MOCK TEST PASSED")
 finally:
     shutil.rmtree(main.pdir(pid), ignore_errors=True)
