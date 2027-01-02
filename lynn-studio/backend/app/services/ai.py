@@ -112,11 +112,34 @@ Output ONLY the Burmese narration lines."""
     parts = [{"text": prompt},
              {"inlineData": {"mimeType": "audio/mpeg",
                              "data": base64.b64encode(audio).decode()}}]
-    out = clean_narration(_gemini_parts(parts, timeout=300))
-    myanmar = len(re.findall(r"[\u1000-\u109F]", out))
-    if myanmar < 20:
-        raise AIError("AI က မြန်မာလို မဖြေပါ။ ထပ်စမ်းကြည့်ပါ။ (AI answered in the wrong language.)")
-    return out
+    last_out = ""
+    for attempt in range(3):
+        p2 = parts if attempt == 0 else [
+            {"text": "IMPORTANT: Your previous answer was not in Burmese. Answer ONLY in Myanmar Unicode Burmese. "
+                     "Every line must be Burmese script. Do not use English, Chinese, Thai or any other script.\n" + prompt},
+            parts[1]]
+        try:
+            out = clean_narration(_gemini_parts(p2, timeout=300))
+        except AIError:
+            if attempt == 2: raise
+            continue
+        last_out = out
+        myanmar = len(re.findall(r"[\u1000-\u109F]", out))
+        letters = len(re.findall(r"[^\W\d_]", out, flags=re.UNICODE))
+        if myanmar >= 20 and (letters == 0 or myanmar / letters >= 0.5):
+            return out
+        # Wrong language: translate whatever it wrote into Burmese as a rescue pass
+        if out.strip():
+            try:
+                fixed = clean_narration(gemini_text(
+                    "Rewrite the following narration in Myanmar Unicode Burmese only. "
+                    "Natural spoken Burmese, one complete sentence per line, no punctuation marks, "
+                    "no headings, output only the Burmese lines:\n---\n" + out[:20000]))
+                if len(re.findall(r"[\u1000-\u109F]", fixed)) >= 20:
+                    return fixed
+            except AIError:
+                pass
+    raise AIError("AI က မြန်မာလို မဖြေပါ။ ထပ်စမ်းကြည့်ပါ။ (AI answered in the wrong language.)")
 
 def transcribe_groq(audio_path):
     key = os.environ.get("GROQ_API_KEY","").strip()
