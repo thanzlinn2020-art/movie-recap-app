@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="my">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b3d2e">
+<title>Lynn Recap Agent — မြန်မာ Movie Recap ထုတ်လုပ်ရေး</title>
+<meta name="description" content="Lynn - Movie Recap အတွက် ဇာတ်လမ်းခွဲခြမ်း၊ Hook၊ Recap Script၊ Voice Script နဲ့ ထုတ်လုပ်ရေးအစီအစဉ် ထုတ်ပေးတဲ့ app">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Myanmar:wght@400;600;700;800&family=Noto+Serif+Myanmar:wght@400;600;700;800&family=Padauk:wght@400;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="agent.css">
+</head>
+<body>
+<header class="app-header">
+  <div class="brand-mark" aria-hidden="true">
+    <svg viewBox="0 0 64 64" role="img" focusable="false">
+      <rect x="6" y="14" width="52" height="38" rx="7" fill="none" stroke="currentColor" stroke-width="3.5"/>
+      <path d="M6 25h52M16 14v11M28 14v11M40 14v11M52 14v11M6 41h52M16 41v11M28 41v11M40 41v11M52 41v11" stroke="currentColor" stroke-width="3" fill="none"/>
+      <path d="M27 28.5v9l8-4.5z" fill="currentColor"/>
+    </svg>
+  </div>
+  <div class="brand-text">
+    <h1>Lynn Recap Agent</h1>
+    <p class="subtitle">Lynn - Movie Recap · မြန်မာ ဇာတ်လမ်းပြော ထုတ်လုပ်ရေး</p>
+    <p class="brand-tag">ခွဲခြမ်း · HOOK · SCRIPT · အစီအစဉ်</p>
+  </div>
+</header>
+
+<div id="status" class="status" role="status" aria-live="polite" hidden></div>
+
+<main>
+  <section class="panel" aria-labelledby="sourceTitle">
+    <h2 id="sourceTitle">၁။ အရင်းအမြစ် ရွေးပါ</h2>
+    <div class="tabs" role="tablist" aria-label="အရင်းအမြစ် အမျိုးအစား">
+      <button type="button" class="tab is-active" data-source="video" role="tab" aria-selected="true">ဗီဒီယိုဖိုင်</button>
+      <button type="button" class="tab" data-source="transcript" role="tab" aria-selected="false">Transcript / SRT</button>
+      <button type="button" class="tab" data-source="info" role="tab" aria-selected="false">ဇာတ်ကားအမည် + ဇာတ်လမ်း</button>
+    </div>
+
+    <div id="paneVideo" class="pane">
+      <label class="file-btn" for="videoInput">ဖုန်း gallery ကနေ ဗီဒီယို ရွေးမယ်</label>
+      <input id="videoInput" type="file" accept="video/*" hidden>
+      <p id="videoInfo" class="info" aria-live="polite">ဗီဒီယို မရွေးရသေးပါဘူး</p>
+      <video id="videoPreview" class="video-preview" controls playsinline preload="metadata" hidden></video>
+      <p class="info">ဗီဒီယိုအပြည့်အစုံကို မပို့ပါဘူး။ ဖုန်းပေါ်မှာပဲ ပုံ ၁၆ ပုံအထိနဲ့ အသံကို ထုတ်ပြီး AI ဆီ ပို့ပါမယ်။</p>
+    </div>
+
+    <div id="paneTranscript" class="pane" hidden>
+      <label class="field-label" for="transcriptInput">Transcript သို့မဟုတ် SRT စာသား ကူးထည့်ပါ</label>
+      <textarea id="transcriptInput" rows="8" placeholder="ဇာတ်ကားရဲ့ စကားပြော စာသား ဒါမှမဟုတ် SRT အကြောင်းအရာကို ဒီမှာ ကူးထည့်ပါ"></textarea>
+    </div>
+
+    <div id="paneInfo" class="pane" hidden>
+      <label class="field-label" for="infoInput">ဇာတ်ကားအမည်နဲ့ ဇာတ်လမ်းအချက်အလက်</label>
+      <textarea id="infoInput" rows="8" placeholder="ဥပမာ — ဇာတ်ကားအမည်၊ အမျိုးအစား၊ ဇာတ်ကောင်တွေ၊ ဇာတ်လမ်းအစကနေ အဆုံးအထိ သိသလောက် ရေးထည့်ပါ"></textarea>
+    </div>
+
+    <label class="field-label" for="linkInput">မူရင်း Link (ရှိရင်၊ မှတ်တမ်းအတွက်သာ)</label>
+    <input id="linkInput" type="url" inputmode="url" placeholder="https://…">
+    <p class="info">Link ကို app က ကိုယ်တိုင် ဖွင့်မကြည့်ပါဘူး။ အစီရင်ခံစာထဲမှာ မှတ်တမ်းအဖြစ် သိမ်းထားရုံပါပဲ။ TikTok / YouTube link ဆိုရင် ဗီဒီယိုဖိုင်ကို အရင် ဒေါင်းပြီး ဖိုင်အနေနဲ့ ရွေးပေးပါ။</p>
+  </section>
+
+  <section class="panel" aria-labelledby="targetTitle">
+    <h2 id="targetTitle">၂။ ထုတ်မယ့် ပုံစံ ရွေးပါ</h2>
+    <div class="grid">
+      <div>
+        <label class="field-label" for="platformSelect">Platform</label>
+        <select id="platformSelect">
+          <option value="tiktok" selected>TikTok</option>
+          <option value="shorts">YouTube Shorts</option>
+          <option value="youtube">YouTube</option>
+        </select>
+      </div>
+      <div>
+        <label class="field-label" for="durationInput">ကြာချိန် (စက္ကန့်)</label>
+        <input id="durationInput" type="number" min="20" max="600" step="5" value="70" inputmode="numeric">
+      </div>
+      <div>
+        <label class="field-label" for="voiceSelect">အသံ</label>
+        <select id="voiceSelect">
+          <option value="auto" selected>အလိုအလျောက် (ဇာတ်လမ်းနဲ့ ကိုက်တာ)</option>
+          <option value="male">အမျိုးသား အသံ</option>
+          <option value="female">အမျိုးသမီး အသံ</option>
+        </select>
+      </div>
+      <div>
+        <label class="field-label" for="rightsSelect">အသုံးပြုခွင့် (Rights)</label>
+        <select id="rightsSelect">
+          <option value="unknown" selected>မသေချာသေးဘူး</option>
+          <option value="own">ကိုယ်ပိုင် ဗီဒီယို</option>
+          <option value="licensed">လိုင်စင် ရှိတယ်</option>
+          <option value="public-domain">Public domain</option>
+          <option value="permission">ခွင့်ပြုချက် ရထားတယ်</option>
+        </select>
+      </div>
+    </div>
+    <div id="rightsBanner" class="banner banner-warn" role="note">
+      <strong>အသုံးပြုခွင့် မသေချာသေးပါဘူး — Rights verification required။</strong>
+      ၃ စက္ကန့်ပဲ သုံးတာ၊ crop / mirror / speed ပြောင်းတာတွေက copyright လွတ်တယ်လို့ မဆိုလိုပါဘူး။
+      ဒီ app က မူရင်းအခန်းကို အစားထိုးမယ့် ကိုယ်ပိုင် ဇာတ်ကြောင်းပြော အစဖွင့်ပုံစံကိုပါ စီစဉ်ပေးပါမယ်။
+    </div>
+
+    <div class="notice">
+      <p>ရွေးထားတဲ့ ပုံ/အသံ/စာသားကို ခွဲခြမ်းစိတ်ဖြာဖို့ Gemini AI ဆီ ပို့ပါမယ်။ API key က ဆာဗာမှာပဲ ရှိပါတယ်။ နောက်ဆုံး video မှာ စာတန်းထိုး မထည့်ပေးပါဘူး — စာတန်းထိုးကို ကိုယ်တိုင် ထည့်ဖို့ စာလုံးပေါင်းမှန် Script နဲ့ SRT ဖိုင် ထုတ်ပေးပါမယ်။</p>
+      <label class="check-row">
+        <input type="checkbox" id="consent">
+        <span>နားလည်ပါတယ်၊ AI ဆီ ပို့ရန် ခွင့်ပြုသည်</span>
+      </label>
+    </div>
+
+    <button type="button" id="runBtn" class="btn btn-primary">Recap ထုတ်လုပ်မယ်</button>
+
+    <ol id="progress" class="progress" hidden>
+      <li data-step="prepare"><span class="dot"></span>ဗီဒီယိုကနေ ပုံနဲ့ အသံ ထုတ်နေပါတယ်</li>
+      <li data-step="analyze"><span class="dot"></span>ဇာတ်လမ်း ခွဲခြမ်း + Highlight + Hook</li>
+      <li data-step="script"><span class="dot"></span>Recap Script + Voice Script + Scene Timeline</li>
+      <li data-step="plan"><span class="dot"></span>အစီအစဉ်တွေ + Checklist + Title / Caption</li>
+      <li data-step="done"><span class="dot"></span>ပြီးပါပြီ</li>
+    </ol>
+  </section>
+
+  <section id="results" class="panel" aria-labelledby="resultsTitle" hidden>
+    <h2 id="resultsTitle">၃။ ရလဒ်</h2>
+    <p id="resultMeta" class="info"></p>
+    <div class="actions">
+      <button type="button" id="downloadTxtBtn" class="btn">အပြည့်အစုံ .txt ဒေါင်းမယ်</button>
+      <button type="button" id="downloadSrtBtn" class="btn">စာတန်းထိုး .srt ဒေါင်းမယ်</button>
+      <button type="button" id="clearBtn" class="btn btn-ghost">ရလဒ် ရှင်းမယ်</button>
+    </div>
+    <div id="resultSections"></div>
+  </section>
+</main>
+
+<footer class="app-footer">
+  <p>Lynn - Movie Recap · စာတန်းထိုးကို ကိုယ်တိုင် ထည့်ပါ · အသုံးပြုခွင့် မသေချာရင် Rights verification required</p>
+</footer>
+
+<script src="agent.js"></script>
+</body>
+</html>
