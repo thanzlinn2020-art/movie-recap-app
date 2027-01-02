@@ -13,6 +13,21 @@ import {
 } from "./utils.js";
 
 const $ = (id) => document.getElementById(id);
+// One automatic retry on network failure: on slow mobile/VPN connections
+// a large upload can drop mid-flight ("Failed to fetch") and a single
+// retry usually gets through without the user starting over.
+async function fetchWithRetry(url, options) {
+  try {
+    return await fetch(url, options);
+  } catch (err) {
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    try {
+      return await fetch(url, options);
+    } catch {
+      throw new Error("အင်တာနက် ချိတ်ဆက်မှု ပြတ်သွားပါတယ်။ လိုင်းကောင်းတဲ့နေရာမှာ ထပ်စမ်းကြည့်ပါ။");
+    }
+  }
+}
 const MAX_VIDEO_BYTES = Math.floor(1.5 * 1024 * 1024 * 1024);
 const WARN_VIDEO_BYTES = 200 * 1024 * 1024;
 const DECODE_AUDIO_MAX_BYTES = 150 * 1024 * 1024;
@@ -581,7 +596,7 @@ $("generateCaptionBtn").addEventListener("click", async () => {
   btn.textContent = "Caption ထုတ်နေပါတယ်… ခဏစောင့်ပါ";
   refreshButtons();
   try {
-    const response = await fetch("/api/caption", {
+    const response = await fetchWithRetry("/api/caption", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ consent: true, script: script.slice(0, 4000) }),
@@ -651,7 +666,7 @@ async function extractFrames() {
   });
   const duration = segmentLength();
   const count = frameCountForSegment(duration);
-  const scale = Math.min(1, 640 / (video.videoWidth || 640));
+  const scale = Math.min(1, 480 / (video.videoWidth || 480));
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(2, Math.round(video.videoWidth * scale));
   canvas.height = Math.max(2, Math.round(video.videoHeight * scale));
@@ -661,7 +676,7 @@ async function extractFrames() {
     const t = state.segmentStart + ((i + 0.5) * duration) / count;
     await seekVideo(video, Math.min(t, Math.max(state.segmentStart, state.segmentEnd - 0.05)));
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.72));
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.6));
     if (!blob) continue;
     const bytes = new Uint8Array(await blob.arrayBuffer());
     // `at` = seconds from segment start, used to distribute frames to
@@ -704,7 +719,7 @@ async function decodeSegmentAudioChunks() {
  * Returns [{ start, end, duration, audio: {mimeType, data} | null }].
  */
 async function renderSegmentAudioChunks(decoded, alreadySegment = false) {
-  const sampleRate = 16000;
+  const sampleRate = 8000;
   const duration = alreadySegment
     ? Math.min(decoded.duration, segmentLength() || decoded.duration)
     : segmentLength();
@@ -860,7 +875,7 @@ function fitScriptPayload(payload) {
 async function callScriptApi(payload) {
   const fitted = fitScriptPayload(payload);
   if (!fitted) throw new Error("ပို့မယ့် အချက်အလက် ကြီးလွန်းနေပါတယ်။ ထပ်စမ်းကြည့်ပါ။");
-  const response = await fetch("/api/script", {
+  const response = await fetchWithRetry("/api/script", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(fitted),
@@ -920,7 +935,7 @@ $("generateScriptBtn").addEventListener("click", async () => {
               : "Groq/AssemblyAI နဲ့ အသံကို စာသားပြောင်းနေပါတယ်…",
             "info", true,
           );
-          const tRes = await fetch("/api/transcribe", {
+          const tRes = await fetchWithRetry("/api/transcribe", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ consent: true, audio: audibleChunks[i].audio }),
@@ -1351,7 +1366,7 @@ $("generateTtsBtn").addEventListener("click", async () => {
             : `${partLabel()} အတွက် Gemini AI ဆီ စာသားပို့ပြီး အသံ ထုတ်နေပါတယ်…`,
         "info", true,
       );
-      const response = await fetch("/api/tts", {
+      const response = await fetchWithRetry("/api/tts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ consent: true, text: chunks[i], provider, voice, speed }),
@@ -1510,7 +1525,7 @@ async function runAlignment({ automatic }) {
             : "အသံနဲ့ အချိန်ညှိနေပါတယ်…",
         "info", true,
       );
-      const response = await fetch("/api/transcribe", {
+      const response = await fetchWithRetry("/api/transcribe", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -3239,7 +3254,7 @@ async function generateAiThumbnail() {
       "1080x1920": "9:16",
       "1080x1440": "3:4",
     }[$("thumbnailSizeSelect").value] || "16:9";
-    const res = await fetch("/api/thumbnail", {
+    const res = await fetchWithRetry("/api/thumbnail", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
