@@ -82,6 +82,31 @@ export function isMostlyMyanmar(text) {
   return myanmar >= 10 && letters > 0 && myanmar / letters >= 0.5;
 }
 
+/** Foreign letters mixed into Burmese (e.g. Hebrew/Arabic/Latin fragments). */
+export function hasForeignLetters(text) {
+  const str = String(text || "").replace(/\[\d{1,3}:[0-5]\d(?:\.\d)?\]/g, "");
+  const foreign = (str.match(/[^\u1000-\u109F\s\d]/g) || []).filter((c) => /\p{L}/u.test(c));
+  return foreign.length > 0;
+}
+
+/** Strip punctuation and any non-Myanmar letters, keeping [m:ss] timestamps. */
+export function cleanBurmeseScript(text) {
+  return String(text || "")
+    .split(/\n+/)
+    .map((line) => {
+      const m = line.trim().match(/^(\[\d{1,3}:[0-5]\d(?:\.\d)?\])\s*(.*)$/);
+      const stamp = m ? `${m[1]} ` : "";
+      const body = (m ? m[2] : line)
+        .replace(/[။,!?၊"]/g, "")
+        .replace(/[^\u1000-\u109F\s\d]/g, "")
+        .replace(/\s+/g, " ")
+        .trim();
+      return body ? stamp + body : "";
+    })
+    .filter(Boolean)
+    .join("\n");
+}
+
 export default async function handler(req, res) {
   const startedAt = Date.now();
   if (req.method !== "POST") {
@@ -187,7 +212,7 @@ export default async function handler(req, res) {
       callOptions,
     );
     let script = extractText(data);
-    if (script && !isMostlyMyanmar(script)) {
+    if (script && (!isMostlyMyanmar(script) || hasForeignLetters(script))) {
       // Wrong language/script entirely: one retry with the rule shouted,
       // still inside the same overall budget.
       console.error("Gemini script was not Burmese; retrying once");
@@ -196,7 +221,7 @@ export default async function handler(req, res) {
           type: "text",
           text: "IMPORTANT: Your previous answer was in the wrong language. " +
             "Write the entire output ONLY in Burmese (Myanmar Unicode script). " +
-            "Do not use Georgian, Russian, English or any other script.",
+            "Do not use Georgian, Russian, English, Hebrew, Arabic or any other script. Every word must be correct Burmese spelling in Myanmar Unicode only.",
         },
         ...content,
       ];
@@ -216,11 +241,9 @@ export default async function handler(req, res) {
     if (!script) {
       return sendError(res, 502, "AI က စာသား မထုတ်ပေးနိုင်ခဲ့ပါဘူး။ ထပ်စမ်းကြည့်ပါ။");
     }
-    if (mode === "summary") {
-      // Subtitles carry no punctuation (user preference); enforce it even
-      // when the model ignores the prompt.
-      script = script.replace(/[။,!?]/g, "");
-    }
+    // Subtitles carry no punctuation and no foreign letters (user
+    // preference); enforce it even when the model ignores the prompt.
+    script = cleanBurmeseScript(script);
     if (!isMostlyMyanmar(script)) {
       return sendError(
         res, 502,
