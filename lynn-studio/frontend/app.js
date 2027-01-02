@@ -24,7 +24,7 @@ function projCard(p){const d=document.createElement("div");d.className="proj";
   d.innerHTML=`<img alt="" src="/api/projects/${p.id}/media/thumb" onerror="this.style.display='none'">
    <h4></h4><span class="badge">${p.status}</span>
    <div class="muted">${fmtDur(p.video_info&&p.video_info.duration)} · ${new Date(p.created_at).toLocaleDateString()}</div>
-   <div class="muted">Modified ${new Date(p.updated_at).toLocaleString()}</div>`;
+   <div class="muted">Modified ${new Date(p.updated_at).toLocaleString()}${p.last_error?`<br><span style="color:#ff9c9c">${esc(p.last_error)}</span>`:""}</div>`;
   d.querySelector("h4").textContent=p.name;
   const del=document.createElement("button");del.textContent="Delete";
   del.onclick=async e=>{e.stopPropagation();if(confirm("Delete project?")){

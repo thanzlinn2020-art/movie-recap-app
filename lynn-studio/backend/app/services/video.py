@@ -36,6 +36,10 @@ def probe_video(path):
 def extract_audio(src, dst):
     _run(["ffmpeg","-y","-i",src,"-vn","-ac","1","-ar","16000",dst]); return dst
 
+def extract_audio_mp3(src, dst):
+    # Small upload for Whisper: 16 kHz mono MP3 32 kbps (~0.24 MB/min)
+    _run(["ffmpeg","-y","-i",src,"-vn","-ac","1","-ar","16000","-b:a","32k",dst]); return dst
+
 def make_thumbnail(src, dst, at=1.0):
     try: _run(["ffmpeg","-y","-ss",str(at),"-i",src,"-frames:v","1","-vf","scale=480:-2",dst], timeout=120)
     except VideoError: pass

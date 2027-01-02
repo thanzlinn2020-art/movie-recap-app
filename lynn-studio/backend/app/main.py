@@ -90,7 +90,7 @@ def run_job(pid, kind, fn):
                 log.exception("job %s failed", kind)
                 job.update(status="failed", message=str(e), updated_at=now())
                 try:
-                    p = load(pid); p["status"] = "Failed"; save(p)
+                    p = load(pid); p["status"] = "Failed"; p["last_error"] = f"{kind}: {e}"; save(p)
                 except Exception: pass
     threading.Thread(target=work, daemon=True).start()
     return {k:v for k,v in job.items() if not k.startswith("_")}
@@ -194,8 +194,8 @@ def transcribe(pid: str):
     if not p.get("video_file"): raise HTTPException(400, "Upload a video first.")
     def fn(job):
         job.update(progress=20, message="Extracting audio")
-        audio = pdir(pid)/"audio.wav"
-        video.extract_audio(str(pdir(pid)/p["video_file"]), str(audio))
+        audio = pdir(pid)/"audio.mp3"
+        video.extract_audio_mp3(str(pdir(pid)/p["video_file"]), str(audio))
         job.update(progress=50, message="Transcribing (Groq Whisper)")
         segs = ai.transcribe_groq(str(audio))
         q = load(pid); q["transcript"] = segs; q["status"] = "Ready"; save(q)

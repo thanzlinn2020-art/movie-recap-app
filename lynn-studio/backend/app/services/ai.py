@@ -21,10 +21,19 @@ def gemini_text(prompt):
     if not key:
         raise AIError("GEMINI_API_KEY မထည့်ရသေးပါ။ .env မှာ ထည့်ပါ၊ ဒါမှမဟုတ် script ကို ကိုယ်တိုင် ရေးထည့်ပါ။ "
                       "(GEMINI_API_KEY not set — add it to .env or write the script manually.)")
-    model = os.environ.get("GEMINI_MODEL","gemini-2.5-flash")
-    data = _post_json(
-        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-        {"contents":[{"parts":[{"text":prompt}]}]}, {"x-goog-api-key":key})
+    models = [os.environ.get("GEMINI_MODEL","gemini-3.6-flash"),
+              "gemini-3.5-flash-lite","gemini-3.1-flash-lite","gemini-2.5-flash"]
+    data = None; last = None
+    for model in dict.fromkeys(models):
+        try:
+            data = _post_json(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                {"contents":[{"parts":[{"text":prompt}]}]}, {"x-goog-api-key":key})
+            break
+        except AIError as e:
+            last = e
+    if data is None:
+        raise last or AIError("AI service error. Check API key/quota and retry.")
     try:
         return data["candidates"][0]["content"]["parts"][0]["text"].strip()
     except Exception:
@@ -81,7 +90,7 @@ def transcribe_groq(audio_path):
     for name, val in [("model","whisper-large-v3-turbo"),("response_format","verbose_json")]:
         parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{val}\r\n".encode())
     parts.append((f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; "
-                  f"filename=\"audio.wav\"\r\nContent-Type: audio/wav\r\n\r\n").encode()+audio+b"\r\n")
+                  f"filename=\"audio.mp3\"\r\nContent-Type: audio/mpeg\r\n\r\n").encode()+audio+b"\r\n")
     parts.append(f"--{boundary}--\r\n".encode())
     req = urllib.request.Request("https://api.groq.com/openai/v1/audio/transcriptions",
         data=b"".join(parts), method="POST",
