@@ -963,7 +963,7 @@ $("generateScriptBtn").addEventListener("click", async () => {
     const notes = [];
     if (transcript) {
       showStatus(`${partLabel()} အတွက် Gemini AI ဆီ ပို့ပြီး စာသား ထုတ်နေပါတယ်…`, "info", true);
-      script = await callScriptApi({ mode, consent: true, frames, transcript });
+      script = await callScriptApi({ mode, consent: true, frames, transcript, segmentSeconds: segmentLength(), speed: currentSpeed() });
       notes.push(transcriptProvider === "groq"
         ? "Groq နဲ့ အသံကို စာသားပြောင်းပြီး Gemini က ရေးပေးတာပါ။"
         : "AssemblyAI နဲ့ အသံကို စာသားပြောင်းပြီး Gemini က ရေးပေးတာပါ။");
@@ -993,6 +993,8 @@ $("generateScriptBtn").addEventListener("click", async () => {
             consent: true,
             frames: chunkFrames.length ? chunkFrames : frames.slice(0, 2),
             audio: chunk.audio,
+            segmentSeconds: chunk.duration || segmentLength(),
+            speed: currentSpeed(),
           }));
         } catch (err) {
           failedChunks++;
@@ -1010,7 +1012,7 @@ $("generateScriptBtn").addEventListener("click", async () => {
     } else {
       // Frames only (no usable audio).
       showStatus(`${partLabel()} အတွက် Gemini AI ဆီ ပို့ပြီး စာသား ထုတ်နေပါတယ်…`, "info", true);
-      script = await callScriptApi({ mode, consent: true, frames, audio: null });
+      script = await callScriptApi({ mode, consent: true, frames, audio: null, segmentSeconds: segmentLength(), speed: currentSpeed() });
     }
 
     $("scriptText").value = script;
@@ -2089,7 +2091,7 @@ function updateSubtitlePreview() {
   }
   el.style.fontFamily = `"${style.family}", "Myanmar Text", sans-serif`;
   const stageW = $("editStage").clientWidth || 360;
-  $("subtitleText").style.fontSize = `${clamp(stageW * 0.045 * style.sizeScale, 13, 40)}px`;
+  $("subtitleText").style.fontSize = `${clamp(stageW * 0.052 * style.sizeScale, 14, 44)}px`;
   el.style.color = style.color;
   el.style.background = style.background ? "rgba(0,0,0,0.58)" : "transparent";
   el.style.textShadow = style.outline
@@ -2222,7 +2224,7 @@ $("playTrimBtn").addEventListener("click", async () => {
   if (!video.paused) { video.pause(); return; }
   const { start } = trimValues();
   video.volume = Number($("originalVolume").value) / 100;
-  video.playbackRate = $("videoSpeedSync")?.checked ? currentSpeed() : 1;
+  video.playbackRate = $("videoSpeedSync")?.checked ? Math.min(currentSpeed(), 1.3) : 1;
   // Wait for the seek to the segment start to finish before playing:
   // calling play() mid-seek on Android Chrome rejects and the preview
   // stays black, especially for later segments (e.g. starting at 3:00).
@@ -2360,8 +2362,8 @@ function wrapSubtitleLines(ctx, text, maxWidth) {
 }
 
 function drawBurnedSubtitle(ctx, W, H, text, style = subtitleStyle()) {
-  const fontSize = clamp(Math.round(W * 0.045 * style.sizeScale), 16, 72);
-  ctx.font = `700 ${fontSize}px "${style.family}", "Myanmar Text", sans-serif`;
+  const fontSize = clamp(Math.round(Math.min(W, H) * 0.052 * style.sizeScale), 18, 76);
+  ctx.font = `800 ${fontSize}px "${style.family}", "Myanmar Text", sans-serif`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   const lines = wrapSubtitleLines(ctx, text, W * 0.88);
@@ -2373,7 +2375,7 @@ function drawBurnedSubtitle(ctx, W, H, text, style = subtitleStyle()) {
   );
   const pos = clampSubtitlePos(style);
   const boxX = clamp(pos.x * W - boxW / 2, W * 0.02, Math.max(W * 0.02, W * 0.98 - boxW));
-  const boxY = clamp(pos.y * H - boxH / 2, H * 0.02, Math.max(H * 0.02, H * 0.98 - boxH));
+  const boxY = clamp(pos.y * H - boxH / 2, H * 0.03, Math.max(H * 0.03, H * 0.94 - boxH)); // bottom safe margin
   const textX = boxX + boxW / 2;
   if (style.background) {
     ctx.fillStyle = "rgba(0, 0, 0, 0.58)";
@@ -2385,13 +2387,15 @@ function drawBurnedSubtitle(ctx, W, H, text, style = subtitleStyle()) {
   lines.forEach((line, i) => {
     const y = boxY + fontSize * 0.35 + lineHeight * (i + 0.5);
     if (style.outline) {
-      ctx.lineWidth = Math.max(3, fontSize * 0.14);
+      ctx.lineWidth = Math.max(4, fontSize * 0.18);
+      ctx.shadowColor = "rgba(0,0,0,0.85)"; ctx.shadowBlur = fontSize * 0.18; ctx.shadowOffsetY = 2;
       ctx.strokeStyle = "rgba(0,0,0,0.9)";
       ctx.lineJoin = "round";
       ctx.strokeText(line, textX, y);
     }
     ctx.fillStyle = style.color;
     ctx.fillText(line, textX, y);
+    ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
   });
 }
 
@@ -2502,7 +2506,7 @@ async function exportVideo() {
   // Video speed follows the narration speed (when enabled) so scenes,
   // voice and subtitles stay locked together: speeding only the voice
   // makes it run ahead of the actors, speeding both keeps sync.
-  const videoRate = $("videoSpeedSync")?.checked ? currentSpeed() : 1;
+  const videoRate = $("videoSpeedSync")?.checked ? Math.min(currentSpeed(), 1.3) : 1; // cap: faster looks rushed
   const videoDurationOut = trimDuration / videoRate;
   const effNarrationRaw = narrationEffectiveDuration();
   const effNarration = state.narrationSegments?.length

@@ -681,3 +681,14 @@ progress::-moz-progress-bar {
   text-align: left; white-space: normal; overflow-wrap: anywhere;
   line-height: 1.55;
 }
+
+/* Professional polish: bold outlined subtitles, safe margins */
+.subtitle-preview { font-weight: 800; max-width: 92%; }
+.subtitle-text {
+  text-shadow: -2px 0 #000, 2px 0 #000, 0 -2px #000, 0 2px #000,
+    0 3px 10px rgba(0,0,0,.9);
+  line-height: 1.5; letter-spacing: .01em;
+}
+.status { border-left: 5px solid var(--gold); box-shadow: 0 4px 16px rgba(11,61,46,.10); }
+.panel { box-shadow: 0 6px 22px rgba(11,61,46,.07); }
+.easy-generate-btn { box-shadow: 0 8px 22px rgba(17,97,73,.35); letter-spacing: .01em; }

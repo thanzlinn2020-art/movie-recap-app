@@ -17,6 +17,33 @@ const SUMMARY_STYLE = [
   "Use NO punctuation marks at all in the lines: no ။, no commas, no ? and no !. The lines become subtitles, so punctuation only gets in the way.",
 ];
 
+export function scriptLengthGuide(segmentSeconds, speed = 1.3) {
+  const secs = Math.min(600, Math.max(10, Number(segmentSeconds) || 60));
+  const spd = Math.min(2, Math.max(0.5, Number(speed) || 1.3));
+  // Burmese Edge TTS at 1.3x speaks roughly 9-10 characters per second.
+  const charsPerSec = 9.5 * (spd / 1.3);
+  const target = Math.round(secs * charsPerSec);
+  const low = Math.round(target * 0.9), high = Math.round(target * 1.05);
+  const lines = Math.max(3, Math.round(secs / 5));
+  const lastAt = Math.max(0, secs - 6);
+  const lastTs = `${Math.floor(lastAt / 60)}:${String(Math.floor(lastAt % 60)).padStart(2, "0")}`;
+  return { secs, spd, target, low, high, lines, lastTs };
+}
+function lengthBlock(mode, segmentSeconds, speed) {
+  const g = scriptLengthGuide(segmentSeconds, speed);
+  if (mode === "translate") return [
+    `FULL-DURATION RULE: this segment is ${g.secs} seconds long and the Burmese voice plays at ${g.spd}x (about 9-10 Burmese characters per second at 1.3x). Translate ALL audible dialogue completely without dropping or shortening lines, splitting long dialogue into lines of at most 55 Burmese characters, a new timestamp every 4 to 6 seconds, so the voice fills the segment instead of ending early. If the dialogue is genuinely sparse, keep honest timestamps and do not invent speech to fill silence.`,
+  ];
+  return [
+    `FULL-DURATION RULE (most important): this segment is ${g.secs} seconds long and the narration is spoken at ${g.spd}x, about 9-10 Burmese characters per second at 1.3x. Write about ${g.lines} lines totalling ${g.low}-${g.high} Burmese characters (target about ${g.target}), so the voice fills the WHOLE segment and does not end early. A short script is a failure.`,
+    `Put a new timestamp every 4 to 6 seconds, start at [0:00] or [0:01], cover beginning, middle and end evenly, and make the LAST line start near [${g.lastTs}] as a cliffhanger for the next part. Each line is one complete sentence of at most 55 Burmese characters; if a moment needs more, add another line a few seconds later instead of leaving silent gaps.`,
+  ];
+}
+function buildPrompt(mode, hasTranscript, segmentSeconds, speed) {
+  const base = hasTranscript ? TRANSCRIPT_PROMPTS[mode] : PROMPTS[mode];
+  return base + "\n" + lengthBlock(mode, segmentSeconds, speed).join("\n");
+}
+
 const PROMPTS = {
   translate: [
     "You are a professional subtitle translator.",
@@ -35,8 +62,7 @@ const PROMPTS = {
     "Never mention an event, place or character before they appear, and never move something that happens later to an earlier line. The narration is played over the video in sequence, so a line that describes a later scene while an earlier scene is showing is wrong.",
     "Refer to each character consistently by their visible appearance (for example clothing or hair) so the viewer can tell who is who. Do NOT invent character names, relationships, places, motives, or events that are not observable. If something is unclear, describe only what is visible.",
     ...SUMMARY_STYLE,
-    "Length is critical for sync: the narration is spoken at 1.3x speed over the video. Each line must be at most 45 Burmese characters so it finishes before the next timestamp, and the whole script must be short enough to finish within the segment. Prefer fewer, shorter lines over covering every detail.",
-    "Output ONLY the Burmese narration in Myanmar Unicode script. Prefix EVERY line with the time that line should start playing, like [0:00] or [1:23], matched to the frame timestamps so the line describes the scene on screen at that moment. One short line per timestamp, a new timestamp every 4 to 8 seconds, covering the whole segment. Never output Georgian, Russian, English or any other language or script. No markdown, no headings, no explanations.",
+    "Output ONLY the Burmese narration in Myanmar Unicode script. Prefix EVERY line with the time that line should start playing, like [0:00] or [1:23], matched to the frame timestamps so the line describes the scene on screen at that moment. One short line per timestamp, a new timestamp every 4 to 6 seconds, covering the whole segment. Never output Georgian, Russian, English or any other language or script. No markdown, no headings, no explanations.",
   ].join("\n"),
 };
 
@@ -58,8 +84,7 @@ const TRANSCRIPT_PROMPTS = {
     "Never mention an event, place or character before they appear, and never move dialogue or an event that happens later to an earlier line. The narration is played over the video in sequence, so a line that describes a later scene while an earlier scene is showing is wrong.",
     "Refer to each character consistently by their visible appearance (for example clothing or hair) so the viewer can tell who is who. Do NOT invent character names, relationships, places, motives, or events that are not in the transcript or frames.",
     ...SUMMARY_STYLE,
-    "Length is critical for sync: the narration is spoken at 1.3x speed over the video. Each line must be at most 45 Burmese characters so it finishes before the next timestamp, and the whole script must be short enough to finish within the segment. Prefer fewer, shorter lines over covering every detail.",
-    "Output ONLY the Burmese narration in Myanmar Unicode script. Prefix EVERY line with the time that line should start playing, like [0:00] or [1:23], matched to the frame timestamps so the line describes the scene on screen at that moment. One short line per timestamp, a new timestamp every 4 to 8 seconds, covering the whole segment. Never output Georgian, Russian, English or any other language or script. No markdown, no headings, no explanations.",
+    "Output ONLY the Burmese narration in Myanmar Unicode script. Prefix EVERY line with the time that line should start playing, like [0:00] or [1:23], matched to the frame timestamps so the line describes the scene on screen at that moment. One short line per timestamp, a new timestamp every 4 to 6 seconds, covering the whole segment. Never output Georgian, Russian, English or any other language or script. No markdown, no headings, no explanations.",
   ].join("\n"),
 };
 
@@ -127,7 +152,7 @@ export default async function handler(req, res) {
     return sendError(res, 500, MISSING_KEY_MESSAGE);
   }
 
-  const prompt = transcript ? TRANSCRIPT_PROMPTS[mode] : PROMPTS[mode];
+  const prompt = buildPrompt(mode, Boolean(transcript), body.segmentSeconds, body.speed);
   const content = [{ type: "text", text: prompt }];
   if (transcript) {
     content.push({

@@ -519,7 +519,7 @@ test("callGemini skips a model that just returned 503 on the next request", asyn
 });
 
 
-import scriptHandler, { isMostlyMyanmar } from "../api/script.js";
+import scriptHandler, { isMostlyMyanmar, scriptLengthGuide } from "../api/script.js";
 
 test("script handler labels frames with timestamps and asks for chronological narration", async () => {
   const oldFetch = globalThis.fetch;
@@ -557,6 +557,8 @@ test("script handler labels frames with timestamps and asks for chronological na
     assert.ok(texts[0].includes("COMPLETE Burmese sentence"));
     assert.ok(texts[0].includes("NEVER output sentence fragments"));
     assert.ok(texts[0].includes("NO punctuation marks"));
+    assert.ok(texts[0].includes("FULL-DURATION RULE"));
+    assert.ok(!texts[0].includes("Prefer fewer, shorter lines"));
     // Frame labels sit immediately before their images.
     const labelIdx = content.findIndex((c) => c.text?.includes("[Frame at 2:05"));
     assert.equal(content[labelIdx + 1].type, "image");
@@ -569,6 +571,14 @@ test("script handler labels frames with timestamps and asks for chronological na
   }
 });
 
+
+test("scriptLengthGuide targets full-duration narration", () => {
+  const g = scriptLengthGuide(60, 1.3);
+  assert.ok(g.target >= 540 && g.target <= 600);
+  assert.ok(g.lines >= 10 && g.lines <= 14);
+  assert.equal(g.lastTs, "0:54");
+  assert.ok(scriptLengthGuide(120, 1.3).target > 1000);
+});
 
 test("isMostlyMyanmar rejects other scripts", () => {
   assert.equal(isMostlyMyanmar("မြန်မာ ဇာတ်လမ်းပြော စာသား ဖြစ်ပါတယ်"), true);
