@@ -15,7 +15,7 @@ from app.services import ai
 def groq_403(path):
     raise ai.AIError("Transcription error (403). Check GROQ_API_KEY/quota and retry.")
 ai.transcribe_groq = groq_403
-ai.recap_from_audio = lambda path, mode="recap": (
+ai.recap_from_audio = lambda path, mode="recap", style="Cinematic": (
     "ဒီဇာတ်လမ်းက အစမှာတင် စိတ်ဝင်စားဖို့ ကောင်းနေပါတယ်\n"
     "မိန်းကလေးတစ်ယောက်က အမှန်တရားကို ရှာဖွေနေပါတယ်\n"
     "နောက်ဆုံးမှာ သူမ အောင်မြင်သွားပါတယ်")
@@ -86,6 +86,50 @@ try:
     assert Image.open(poster).size == (720, 1280)
     print("poster:", poster.stat().st_size, "bytes")
 
+
+    # --- script-only AI (Groq 403 -> Gemini audio mock) + Pro ---
+    job = main.script_only(pid, main.ScriptOnlyIn(mode="ai", style="recap"))
+    for _ in range(120):
+        j = main.JOBS[job["job_id"]]
+        if j["status"] in ("completed", "failed", "cancelled"): break
+        time.sleep(0.5)
+    print("script-only ai:", j["status"], j["message"])
+    assert j["status"] == "completed", j["message"]
+    assert "မိန်းကလေး" in main.load(pid)["script"]
+    job = main.script_only(pid, main.ScriptOnlyIn(
+        mode="pro", script="ကိုယ်ပိုင် စာကြောင်း တစ်ကြောင်းပါ\nနောက်တစ်ကြောင်းပါ"))
+    for _ in range(60):
+        j = main.JOBS[job["job_id"]]
+        if j["status"] in ("completed", "failed", "cancelled"): break
+        time.sleep(0.5)
+    assert j["status"] == "completed", j["message"]
+    assert "ကိုယ်ပိုင်" in main.load(pid)["script"]
+    print("script-only pro OK")
+    # validation: pro without script, bad mode
+    for body in [main.ScriptOnlyIn(mode="pro", script=""),
+                 main.ScriptOnlyIn(mode="nope")]:
+        try:
+            main.script_only(pid, body); raise AssertionError("should 400")
+        except main.HTTPException as e:
+            assert e.status_code == 400
+    # --- import-link validation (no network) ---
+    for bad in ["", "not-a-url", "https://example.com/video", "ftp://youtube.com/x"]:
+        try:
+            main.import_link(main.ImportLinkIn(url=bad)); raise AssertionError("should 400")
+        except main.HTTPException as e:
+            assert e.status_code == 400, (bad, e.detail)
+    print("import-link validation OK")
+    # --- caption pack: title + captions (mocked Gemini) ---
+    _orig_gemini_text = ai.gemini_text
+    ai.gemini_text = lambda prompt: ("TITLE: သူမရဲ့ လျှို့ဝှက်ချက်\n"
+        "1. ဒီဇာတ်လမ်းရဲ့ အဆုံးကို ကြည့်လိုက်ပါ #movierecap #fyp\n"
+        "2. သူမ ဘာကို ဖုံးကွယ်ထားတာလဲ #recap #fyp\n"
+        "3. နောက်ဆုံးအခန်းက အံ့ဩစရာပါ #movie #fyp")
+    pack = main.caption(pid)
+    assert pack["title"] and len(pack["captions"]) == 3, pack
+    print("caption pack OK:", pack["title"])
+
+    ai.gemini_text = _orig_gemini_text
     # --- caption without Gemini key: clear error ---
     import os
     saved = os.environ.pop("GEMINI_API_KEY", None)

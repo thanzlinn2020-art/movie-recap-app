@@ -9,36 +9,43 @@
 <body>
 <header class="topbar">
   <div class="logo">👑 LYNN <span>AI STORIES</span></div>
-  <div class="tagline">မြန်မာ Movie Recap Studio</div>
+  <div class="lang-pills">
+    <button id="langMy" class="on">မြန်မာ</button>
+    <button id="langEn">EN</button>
+  </div>
 </header>
 
 <main>
-  <section data-page="home">
+  <!-- ===== Recap flow ===== -->
+  <section data-page="recap">
     <div class="hero">
-      <h1>Video တစ်ခု ထည့်လိုက်ရုံနဲ့<br>မြန်မာ Recap ရပါမယ်</h1>
-      <p>Script · အသံ · စာတန်းထိုး · Video အားလုံး အလိုအလျောက်</p>
-      <button class="big-btn gold" onclick="go('recap')">🎬 Recap စလုပ်မယ်</button>
+      <h1 data-my="Video link ထည့်ရုံနဲ့ မြန်မာ Recap ရပါမယ်" data-en="Paste a video link, get a Burmese recap">Video link ထည့်ရုံနဲ့ မြန်မာ Recap ရပါမယ်</h1>
+      <p data-my="Script · အသံ · စာတန်းထိုး · Thumbnail · Caption အားလုံး တစ်နေရာတည်း" data-en="Script, voice, subtitles, thumbnail and caption in one place">Script · အသံ · စာတန်းထိုး · Thumbnail · Caption အားလုံး တစ်နေရာတည်း</p>
+      <div class="unlimited-badge">♾️ အကန့်အသတ်မရှိ · Credit မလိုပါ</div>
     </div>
-    <div class="card">
-      <h3>🕘 နောက်ဆုံး လုပ်ထားတာတွေ</h3>
-      <div id="recentList" class="muted">မရှိသေးပါဘူးရှင်</div>
-    </div>
-  </section>
 
-  <section data-page="recap" hidden>
-    <div class="pills" id="pills">
+    <div class="steps-pills">
       <span data-pill="1" class="on">1 · Video</span>
-      <span data-pill="2">2 · အသံ</span>
-      <span data-pill="3">3 · ရွေးချယ်မှု</span>
+      <span data-pill="2">2 · Script</span>
+      <span data-pill="3">3 · စစ်ဆေးရန်</span>
       <span data-pill="4">4 · ပြီးပြီ</span>
     </div>
 
+    <!-- Step 1: input -->
     <div class="card step" data-step="1">
-      <h2>📁 Video ရွေးပါ</h2>
+      <h2 data-my="🔗 Video link ထည့်ပါ" data-en="🔗 Paste a video link">🔗 Video link ထည့်ပါ</h2>
+      <div class="chips platforms">
+        <span class="chip-static">▶️ YouTube</span>
+        <span class="chip-static">🎵 TikTok</span>
+        <span class="chip-static">📘 Facebook</span>
+      </div>
+      <input type="url" id="linkInput" placeholder="https://… link ကို ဒီမှာ paste လုပ်ပါ" autocomplete="off">
+      <button class="big-btn" id="importBtn" data-my="⬇️ Link ကနေ Video ယူမယ်" data-en="⬇️ Import from link">⬇️ Link ကနေ Video ယူမယ်</button>
+      <div class="or-row"><span data-my="ဒါမှမဟုတ်" data-en="or">ဒါမှမဟုတ်</span></div>
       <label class="drop" id="dropZone">
         <input type="file" id="fileInput" accept="video/*,.mp4,.mov,.mkv,.avi,.webm" hidden>
-        <span class="drop-icon">🎞️</span>
-        <span id="dropText">နှိပ်ပြီး video ရွေးပါ</span>
+        <span class="drop-icon">📁</span>
+        <span id="dropText" data-my="Video file ရွေးပြီး upload လုပ်ပါ" data-en="Choose a video file to upload">Video file ရွေးပြီး upload လုပ်ပါ</span>
         <small>MP4 · MOV · MKV · WEBM</small>
       </label>
       <div id="uploadBox" hidden>
@@ -46,56 +53,86 @@
         <div class="muted" id="uploadText">တင်နေပါတယ်…</div>
       </div>
       <div id="fileInfo" class="file-info" hidden></div>
-      <h3>📐 Video အရွယ်အစား</h3>
-      <div class="chips" id="aspectChips">
-        <button data-aspect="9:16" class="on">9:16<br><small>TikTok</small></button>
-        <button data-aspect="1:1">1:1<br><small>Square</small></button>
-        <button data-aspect="16:9">16:9<br><small>YouTube</small></button>
-      </div>
-      <button class="big-btn" id="toStep2" disabled>ရှေ့ဆက်မယ် →</button>
+      <div class="error-box" id="inputError" hidden></div>
+      <button class="big-btn" id="toStep2" disabled data-my="ရှေ့ဆက်မယ် →" data-en="Continue →">ရှေ့ဆက်မယ် →</button>
     </div>
 
+    <!-- Step 2: mode + options -->
     <div class="card step" data-step="2" hidden>
-      <h2>🎙️ ပုံစံနဲ့ အသံ ရွေးပါ</h2>
-      <h3>ပုံစံ</h3>
-      <div class="chips two" id="modeChips">
-        <button data-mode="recap" class="on">📖 အကျဉ်းချုပ်<br><small>Recap</small></button>
-        <button data-mode="translate">🌐 ဘာသာပြန်<br><small>Translate</small></button>
+      <h2 data-my="🤖 Script ဘယ်လို လုပ်မလဲ" data-en="🤖 How should the script be made?">🤖 Script ဘယ်လို လုပ်မလဲ</h2>
+      <div class="mode-cards" id="modeCards">
+        <button data-mode="ai" class="mode-card on">
+          <span class="mode-icon">🤖</span>
+          <b>AI</b>
+          <small data-my="AI က script ရေးပေးမယ်" data-en="AI writes the script">AI က script ရေးပေးမယ်</small>
+        </button>
+        <button data-mode="pro" class="mode-card">
+          <span class="mode-icon">✍️</span>
+          <b>Pro</b>
+          <small data-my="ကိုယ်ပိုင် script ထည့်မယ်" data-en="Use my own script">ကိုယ်ပိုင် script ထည့်မယ်</small>
+        </button>
       </div>
-      <h3>အသံ</h3>
+      <div id="aiOptions">
+        <h3 data-my="ပုံစံ" data-en="Style">ပုံစံ</h3>
+        <div class="chips two" id="kindChips">
+          <button data-kind="recap" class="on">📖 အကျဉ်းချုပ်<br><small>Recap</small></button>
+          <button data-kind="translate">🌐 ဘာသာပြန်<br><small>Translate</small></button>
+        </div>
+      </div>
+      <div id="proOptions" hidden>
+        <h3 data-my="ကိုယ်ပိုင် script" data-en="Your script">ကိုယ်ပိုင် script</h3>
+        <textarea id="proScript" rows="7" placeholder="တစ်ကြောင်းကို တစ်ဝါကျ ရေးထည့်ပါ…"></textarea>
+      </div>
+      <h3 data-my="အသံ" data-en="Voice">အသံ</h3>
       <div class="chips two" id="voiceChips">
         <button data-voice="Thiha" class="on">👨 Thiha</button>
         <button data-voice="Nilar">👩 Nilar</button>
       </div>
-      <h3>အသံ အမြန်နှုန်း</h3>
+      <h3 data-my="အသံ အမြန်နှုန်း" data-en="Voice speed">အသံ အမြန်နှုန်း</h3>
       <div class="chips" id="speedChips">
         <button data-speed="1.0">1.0×</button>
         <button data-speed="1.2">1.2×</button>
         <button data-speed="1.3" class="on">1.3×</button>
         <button data-speed="1.5">1.5×</button>
       </div>
-      <div class="row">
-        <button class="ghost-btn" onclick="setStep(1)">← နောက်ပြန်</button>
-        <button class="big-btn grow" onclick="setStep(3)">ရှေ့ဆက်မယ် →</button>
+      <h3 data-my="Video အရွယ်အစား" data-en="Aspect ratio">Video အရွယ်အစား</h3>
+      <div class="chips" id="aspectChips">
+        <button data-aspect="9:16" class="on">9:16<br><small>TikTok</small></button>
+        <button data-aspect="1:1">1:1<br><small>Square</small></button>
+        <button data-aspect="16:9">16:9<br><small>YouTube</small></button>
       </div>
-    </div>
-
-    <div class="card step" data-step="3" hidden>
-      <h2>⚙️ ရွေးချယ်မှုများ</h2>
-      <label class="toggle-row"><span>💬 မြန်မာစာတန်းထိုး ထည့်မယ်</span>
+      <label class="toggle-row"><span data-my="💬 မြန်မာစာတန်းထိုး ထည့်မယ်" data-en="💬 Burn Burmese subtitles">💬 မြန်မာစာတန်းထိုး ထည့်မယ်</span>
         <input type="checkbox" id="optSubs" checked><i></i></label>
-      <label class="toggle-row"><span>🔉 မူရင်းအသံ တိုးပြီး ထားမယ်</span>
+      <label class="toggle-row"><span data-my="🔉 မူရင်းအသံ တိုးပြီး ထားမယ်" data-en="🔉 Keep original audio low">🔉 မူရင်းအသံ တိုးပြီး ထားမယ်</span>
         <input type="checkbox" id="optOrig" checked><i></i></label>
-      <div class="summary" id="summaryBox"></div>
-      <button class="big-btn gold huge" id="generateBtn">✨ Generate — Recap ထုတ်မယ်</button>
-      <button class="ghost-btn full" onclick="setStep(2)">← နောက်ပြန်</button>
+      <div class="error-box" id="scriptError" hidden></div>
+      <div id="scriptProgress" hidden>
+        <div class="bar"><div id="scriptBar"></div></div>
+        <div class="muted" id="scriptStatus">Script ရေးနေပါတယ်…</div>
+      </div>
+      <button class="big-btn huge" id="scriptBtn" data-my="✨ Script ထုတ်မယ်" data-en="✨ Generate script">✨ Script ထုတ်မယ်</button>
+      <button class="ghost-btn full" onclick="setStep(1)" data-my="← နောက်ပြန်" data-en="← Back">← နောက်ပြန်</button>
     </div>
 
+    <!-- Step 3: script review -->
+    <div class="card step" data-step="3" hidden>
+      <h2 data-my="📜 Script စစ်ဆေးပြီး ပြင်ပါ" data-en="📜 Review and edit the script">📜 Script စစ်ဆေးပြီး ပြင်ပါ</h2>
+      <p class="muted" data-my="စာကြောင်းလိုက် ပြင်နိုင်ပါတယ်။ Thumbnail ခေါင်းစဉ်လည်း ထည့်ပေးပါ။" data-en="Edit line by line, and add a thumbnail title.">စာကြောင်းလိုက် ပြင်နိုင်ပါတယ်။ Thumbnail ခေါင်းစဉ်လည်း ထည့်ပေးပါ။</p>
+      <div id="reviewRows"></div>
+      <button class="ghost-btn full" id="addReviewLine" data-my="＋ စာကြောင်း ထပ်ထည့်မယ်" data-en="＋ Add a line">＋ စာကြောင်း ထပ်ထည့်မယ်</button>
+      <label class="field"><span data-my="🖼 Thumbnail ခေါင်းစဉ်" data-en="🖼 Thumbnail title">🖼 Thumbnail ခေါင်းစဉ်</span>
+        <input type="text" id="titleInput" placeholder="ဥပမာ — သူမရဲ့ လျှို့ဝှက်ချက်">
+      </label>
+      <div class="error-box" id="reviewError" hidden></div>
+      <button class="big-btn huge" id="approveBtn" data-my="✅ အတည်ပြုပြီး video ထုတ်မယ်" data-en="✅ Approve and render video">✅ အတည်ပြုပြီး video ထုတ်မယ်</button>
+      <button class="ghost-btn full" onclick="setStep(2)" data-my="← နောက်ပြန်" data-en="← Back">← နောက်ပြန်</button>
+    </div>
+
+    <!-- Step 4: render + result -->
     <div class="card step" data-step="4" hidden>
       <h2 id="step4Title">⏳ လုပ်နေပါတယ်…</h2>
       <ul class="checklist" id="checklist">
-        <li data-k="upload"><span class="ic">○</span> Video တင်နေပါတယ်</li>
-        <li data-k="script"><span class="ic">○</span> ဇာတ်လမ်း နားထောင်ပြီး script ရေးနေပါတယ်</li>
+        <li data-k="script"><span class="ic">✓</span> Script ပြီးပါပြီ</li>
         <li data-k="voice"><span class="ic">○</span> အသံထုတ်နေပါတယ်</li>
         <li data-k="subs"><span class="ic">○</span> စာတန်းထိုးထည့်နေပါတယ်</li>
         <li data-k="render"><span class="ic">○</span> video ထုတ်နေပါတယ် <b id="renderPct"></b></li>
@@ -105,26 +142,36 @@
 
       <div id="resultBox" hidden>
         <video id="resultVideo" controls playsinline></video>
-        <a class="big-btn gold" id="dlMp4" download>⬇️ Recap Video ဒေါင်းလုဒ်</a>
-        <a class="ghost-btn full" id="dlSrt" download>⬇️ စာတန်းထိုး SRT ဒေါင်းလုဒ်</a>
-        <h3>✍️ Caption</h3>
+        <a class="big-btn" id="dlMp4" download data-my="⬇️ Recap Video ဒေါင်းလုဒ်" data-en="⬇️ Download recap video">⬇️ Recap Video ဒေါင်းလုဒ်</a>
+        <a class="ghost-btn full" id="dlSrt" download data-my="⬇️ စာတန်းထိုး SRT ဒေါင်းလုဒ်" data-en="⬇️ Download subtitles (SRT)">⬇️ စာတန်းထိုး SRT ဒေါင်းလုဒ်</a>
+        <div id="posterBox" hidden>
+          <h3 data-my="🖼 Thumbnail Poster" data-en="🖼 Thumbnail poster">🖼 Thumbnail Poster</h3>
+          <img id="posterImg" alt="poster">
+          <a class="ghost-btn full" id="posterDl" download="lynn-poster.png" data-my="⬇️ Poster ဒေါင်းလုဒ်" data-en="⬇️ Download poster">⬇️ Poster ဒေါင်းလုဒ်</a>
+        </div>
+        <h3 data-my="✍️ Caption" data-en="✍️ Caption">✍️ Caption</h3>
+        <div id="titleSuggestion" class="file-info" hidden></div>
         <textarea id="ownCaption" rows="3" placeholder="ကိုယ်ပိုင် caption ရေးပါ…"></textarea>
         <div class="row">
-          <button class="ghost-btn grow" id="copyCaption">📋 Caption ကူးမယ်</button>
-          <button class="ghost-btn grow" id="aiCaption">🤖 AI Caption ထုတ်မယ်</button>
+          <button class="ghost-btn grow" id="copyCaption" data-my="📋 Caption ကူးမယ်" data-en="📋 Copy caption">📋 Caption ကူးမယ်</button>
+          <button class="ghost-btn grow" id="aiCaption" data-my="🤖 AI Caption ထုတ်မယ်" data-en="🤖 AI captions">🤖 AI Caption ထုတ်မယ်</button>
         </div>
         <div id="captionOptions"></div>
-        <h3>📜 Script</h3>
-        <textarea id="scriptView" rows="6" readonly></textarea>
         <div class="row">
-          <button class="ghost-btn grow" onclick="go('editor')">✏️ Script ပြင်မယ်</button>
-          <button class="ghost-btn grow" onclick="go('thumbnail')">🖼 Thumbnail လုပ်မယ်</button>
+          <button class="ghost-btn grow" onclick="go('editor')" data-my="✏️ Script ပြင်မယ်" data-en="✏️ Edit script">✏️ Script ပြင်မယ်</button>
+          <button class="ghost-btn grow" onclick="go('thumbnail')" data-my="🖼 Thumbnail လုပ်မယ်" data-en="🖼 Make thumbnail">🖼 Thumbnail လုပ်မယ်</button>
         </div>
-        <button class="big-btn" id="againBtn">🔄 နောက် Video တစ်ခု လုပ်မယ်</button>
+        <button class="big-btn" id="againBtn" data-my="🔄 နောက် Video တစ်ခု လုပ်မယ်" data-en="🔄 Make another video">🔄 နောက် Video တစ်ခု လုပ်မယ်</button>
       </div>
+    </div>
+
+    <div class="card">
+      <h3 data-my="🕘 နောက်ဆုံး လုပ်ထားတာတွေ" data-en="🕘 Recent projects">🕘 နောက်ဆုံး လုပ်ထားတာတွေ</h3>
+      <div id="recentList" class="muted">မရှိသေးပါဘူးရှင်</div>
     </div>
   </section>
 
+  <!-- ===== Thumbnail ===== -->
   <section data-page="thumbnail" hidden>
     <div class="card">
       <h2>🖼 Thumbnail Poster</h2>
@@ -135,7 +182,7 @@
       <label class="field">Video အချိန် (စက္ကန့်) — <b id="thumbAtVal">1</b>s
         <input type="range" id="thumbAt" min="0" max="60" value="1" step="0.5">
       </label>
-      <button class="big-btn gold" id="thumbBtn">🖼 Poster ထုတ်မယ်</button>
+      <button class="big-btn" id="thumbBtn">🖼 Poster ထုတ်မယ်</button>
       <div class="error-box" id="thumbError" hidden></div>
       <div id="thumbResult" hidden>
         <img id="thumbImg" alt="poster">
@@ -144,6 +191,7 @@
     </div>
   </section>
 
+  <!-- ===== Editor ===== -->
   <section data-page="editor" hidden>
     <div class="card">
       <h2>✏️ Script Editor</h2>
@@ -154,7 +202,7 @@
         <button data-voice="Thiha" class="on">👨 Thiha</button>
         <button data-voice="Nilar">👩 Nilar</button>
       </div>
-      <button class="big-btn gold" id="rerenderBtn">🎬 အသံပြန်ထုတ်ပြီး video ပြန်လုပ်မယ်</button>
+      <button class="big-btn" id="rerenderBtn">🎬 အသံပြန်ထုတ်ပြီး video ပြန်လုပ်မယ်</button>
       <div class="bar" id="editorBarWrap" hidden><div id="editorBar"></div></div>
       <div class="muted" id="editorStatus"></div>
       <div class="error-box" id="editorError" hidden></div>
@@ -165,9 +213,11 @@
     </div>
   </section>
 
+  <!-- ===== Settings ===== -->
   <section data-page="settings" hidden>
     <div class="card">
       <h2>⚙️ ဆက်တင်</h2>
+      <div class="unlimited-badge dark">♾️ အကန့်အသတ်မရှိ · Credit မလိုပါ · Login မလိုပါ</div>
       <div id="healthBox" class="muted">စစ်နေပါတယ်…</div>
       <p class="muted">API key တွေကို Render dashboard → lynn-studio → Environment မှာ ထည့်ရပါတယ်ရှင်။
       GEMINI_API_KEY နဲ့ GROQ_API_KEY ပါရှင်။</p>
@@ -177,8 +227,8 @@
 </main>
 
 <nav class="bottomnav">
-  <button data-nav="home" class="on"><span>🏠</span>ပင်မ</button>
-  <button data-nav="recap"><span>🎬</span>Recap</button>
+  <button data-nav="recap" class="on"><span>🏠</span>ပင်မ</button>
+  <button data-nav="recap2"><span>🎬</span>Recap</button>
   <button data-nav="thumbnail"><span>🖼</span>Thumbnail</button>
   <button data-nav="editor"><span>✏️</span>Editor</button>
   <button data-nav="settings"><span>⚙️</span>ဆက်တင်</button>

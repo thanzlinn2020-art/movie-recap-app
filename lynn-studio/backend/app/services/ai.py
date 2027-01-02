@@ -89,7 +89,7 @@ Output ONLY the Burmese narration lines."""
     return out
 
 
-def recap_from_audio(audio_path, mode="recap"):
+def recap_from_audio(audio_path, mode="recap", style="Cinematic"):
     """Fallback when Groq fails: Gemini listens to the audio and writes the recap directly."""
     with open(audio_path, "rb") as f:
         audio = f.read()
@@ -100,6 +100,7 @@ def recap_from_audio(audio_path, mode="recap"):
             if mode == "translate" else
             "write a Burmese movie-recap narration script from what actually happens in it")
     prompt = f"""Listen to this movie audio carefully, in chronological order, and {task}.
+Narration style: {style}.
 Rules:
 - Myanmar Unicode only. Never Zawgyi, never English, never another script.
 - Natural spoken Burmese like a real recap narrator, NOT textbook/formal, NOT word-for-word translation.
@@ -195,3 +196,32 @@ Output ONLY the 3 numbered caption lines."""
     if not caps:
         raise AIError("Caption ထုတ်လို့ မရပါ။ ထပ်စမ်းကြည့်ပါ။ (No captions returned.)")
     return caps[:3]
+
+
+def generate_caption_pack(script):
+    """Title suggestion + 3 caption options from the recap script."""
+    if not (script or "").strip():
+        raise AIError("Script မရှိသေးပါ။ Recap အရင် ထုတ်ပါ။ (No script yet.)")
+    prompt = f"""Based on this Burmese movie-recap script, write in Myanmar Unicode:
+Line 1: TITLE: one short catchy video title (no hashtags)
+Then exactly 3 TikTok caption options, each on its own line numbered 1. 2. 3.
+Each caption: one catchy hook sentence, then 3-5 hashtags (mix Burmese and English like #movierecap #fyp).
+No markdown, no extra explanation.
+Script:
+---
+{script[:4000]}
+---
+Output ONLY the TITLE line and the 3 numbered caption lines."""
+    out = gemini_text(prompt)
+    title, caps = "", []
+    for line in out.splitlines():
+        line = line.strip()
+        if line.upper().startswith("TITLE:"):
+            title = line.split(":", 1)[1].strip()
+            continue
+        line = re.sub(r"^\s*\d+[.)]\s*", "", line).strip()
+        if len(line) >= 8:
+            caps.append(line)
+    if not caps:
+        raise AIError("Caption ထုတ်လို့ မရပါ။ ထပ်စမ်းကြည့်ပါ။ (No captions returned.)")
+    return {"title": title, "captions": caps[:3]}

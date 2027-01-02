@@ -417,6 +417,120 @@ def voice_subs_render(pid, script, voice, speed, aspect, burn_subs, orig_on, job
     shutil.copy(out, STORAGE/"exports"/f"{pid}.mp4")
     job.update(progress=100, message="ပြီးပါပြီ")
 
+
+def generate_script(pid, mode="recap", style="Cinematic", job=None):
+    """Extract audio -> Groq transcript+recap, ANY failure -> Gemini listens.
+    Saves script on project, returns it. Shared by oneclick + script-only."""
+    src = str(pdir(pid)/load(pid)["video_file"])
+    if job is not None: job.update(progress=10, message="အသံခွဲနေပါတယ်")
+    audio = pdir(pid)/"audio.mp3"
+    video.extract_audio_mp3(src, str(audio))
+    if job is not None: job.update(progress=25, message="ဇာတ်လမ်း နားထောင်ပြီး script ရေးနေပါတယ်")
+    script = ""
+    try:
+        segs = ai.transcribe_groq(str(audio))
+        source = "\n".join(x["text"] for x in segs if x.get("text"))
+        if not source.strip(): raise ai.AIError("Transcript empty")
+        q = load(pid); q["transcript"] = segs; save(q)
+        script = ai.generate_recap(source, style=style, mode=mode)
+    except Exception as groq_err:
+        log.warning("script: Groq path failed (%s); falling back to Gemini audio", groq_err)
+        gemini_audio = audio
+        if audio.stat().st_size > 18 * 1024 * 1024:
+            gemini_audio = pdir(pid)/"audio_small.mp3"
+            video.extract_audio_mp3(src, str(gemini_audio), bitrate="24k")
+        try:
+            script = ai.recap_from_audio(str(gemini_audio), mode=mode, style=style)
+        except Exception as gemini_err:
+            raise ai.AIError(
+                "Script ရေးလို့ မရပါ။ GEMINI_API_KEY မှန်/မမှန်နဲ့ quota ကို စစ်ပြီး ထပ်စမ်းပါ။ "
+                f"(Groq: {groq_err} | Gemini: {gemini_err})")
+    if not script.strip():
+        raise ai.AIError("Script ရေးလို့ မရပါ။ ထပ်စမ်းကြည့်ပါ။ (Empty script.)")
+    q = load(pid); q["script"] = script; q["status"] = "Ready"; q.pop("last_error", None); save(q)
+    if job is not None: job.update(progress=90, message="Script ပြီးပါပြီ")
+    return script
+
+class ScriptOnlyIn(BaseModel):
+    mode: str = "ai"          # ai | pro
+    style: str = "recap"      # recap | translate (narration kind)
+    script: str = ""          # Pro: user's own script
+@app.post("/api/projects/{pid}/script-only")
+def script_only(pid: str, body: ScriptOnlyIn):
+    """Step: generate (AI) or accept (Pro) a script for review, no render yet."""
+    p = load(pid)
+    if not p.get("video_file"):
+        raise HTTPException(400, "Video အရင် ထည့်ပေးပါ။ (Add a video first.)")
+    if body.mode not in ("ai", "pro"):
+        raise HTTPException(400, "Mode မမှန်ပါ။ AI သို့မဟုတ် Pro ရွေးပါ။")
+    if body.mode == "pro":
+        script = ai.clean_narration(body.script or "")
+        if len(script) < 10:
+            raise HTTPException(400, "ကိုယ်ပိုင် script ထည့်ပေးပါ။ (Paste your script first.)")
+        def fn(job):
+            job.update(progress=50, message="Script သိမ်းနေပါတယ်")
+            q = load(pid); q["script"] = script; q["status"] = "Ready"
+            q.pop("last_error", None); save(q)
+            job.update(progress=100, message="ပြီးပါပြီ")
+        return run_job(pid, "script-only", fn)
+    kind = body.style if body.style in ("recap", "translate") else "recap"
+    def fn(job):
+        generate_script(pid, mode=kind, job=job)
+        job.update(progress=100, message="ပြီးပါပြီ")
+    return run_job(pid, "script-only", fn)
+
+ALLOWED_LINK_HOSTS = ("youtube.com", "youtu.be", "tiktok.com",
+                      "facebook.com", "fb.watch", "fb.com")
+class ImportLinkIn(BaseModel):
+    url: str = ""
+@app.post("/api/import-link")
+def import_link(body: ImportLinkIn):
+    """Download a YouTube/TikTok/Facebook video (<=720p) into a new project."""
+    from urllib.parse import urlparse
+    url = (body.url or "").strip()
+    host = (urlparse(url).hostname or "").lower()
+    if not url.startswith(("http://", "https://")) or not any(
+            host == h or host.endswith("." + h) for h in ALLOWED_LINK_HOSTS):
+        raise HTTPException(400, "Link မမှန်ပါ။ YouTube / TikTok / Facebook link ပဲ ထည့်ပေးပါ။ "
+                                 "(Only YouTube, TikTok or Facebook links.)")
+    proj = create_project(ProjectIn(name="Link video"))
+    pid = proj["id"]
+    def fn(job):
+        import subprocess, sys
+        job.update(progress=10, message="Link ကနေ video ဒေါင်းလုဒ် လုပ်နေပါတယ်")
+        out_tmpl = str(pdir(pid) / "source.%(ext)s")
+        cmd = [sys.executable, "-m", "yt_dlp", "--no-playlist", "--no-warnings",
+               "-f", "bv*[height<=720]+ba/b[height<=720]/b",
+               "--merge-output-format", "mp4", "-o", out_tmpl, url]
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
+        except subprocess.TimeoutExpired:
+            raise ValueError("ဒေါင်းလုဒ် ကြာလွန်းလို့ ရပ်လိုက်ပါတယ်။ Video တိုတိုနဲ့ ထပ်စမ်းပါ။ (Download timed out.)")
+        except Exception as e:
+            raise ValueError(f"ဒေါင်းလုဒ် မရပါ။ ({e.__class__.__name__}) Video ကို ကိုယ်တိုင် upload လုပ်ပေးပါ။")
+        files = [f for f in pdir(pid).glob("source.*")
+                 if f.suffix.lower() in ALLOWED_EXT and f.stat().st_size > 0]
+        if r.returncode != 0 or not files:
+            tail = (r.stderr or "").strip().splitlines()
+            hint = tail[-1][:160] if tail else ""
+            raise ValueError("ဒီ link ကနေ ဒေါင်းလုဒ် မရပါ။ Platform က ပိတ်ထားတာ ဖြစ်နိုင်ပါတယ်။ "
+                             "Video ကို ကိုယ်တိုင် upload လုပ်ပေးပါ။ " + hint)
+        dst = files[0]
+        if dst.stat().st_size > MAX_BYTES:
+            dst.unlink(missing_ok=True)
+            raise ValueError("Video ကြီးလွန်းပါတယ်။ တိုတိုလေး ဖြတ်ပြီး upload လုပ်ပေးပါ။")
+        job.update(progress=85, message="Video စစ်နေပါတယ်")
+        info = video.probe_video(str(dst))
+        info["filename"] = dst.name
+        q = load(pid)
+        q.update(video_file=dst.name, video_info=info, status="Ready",
+                 name=(info.get("filename") or "Link video")[:120])
+        q.pop("last_error", None); save(q)
+        video.make_thumbnail(str(dst), str(pdir(pid)/"thumb.jpg"))
+        job.update(progress=100, message="ပြီးပါပြီ")
+    job = run_job(pid, "import-link", fn)
+    return {"project": public(load(pid)), "job": job}
+
 class OneClickIn(BaseModel):
     voice: str = "Thiha"; speed: float = 1.3
     mode: str = "recap"; aspect: str = "9:16"
@@ -431,35 +545,7 @@ def oneclick(pid: str, body: OneClickIn):
     mode = body.mode if body.mode in ("recap", "translate") else "recap"
     aspect = body.aspect if body.aspect in ASPECT_SIZES else "9:16"
     def fn(job):
-        src = str(pdir(pid)/load(pid)["video_file"])
-        # 1) extract audio
-        job.update(progress=5, message="အသံခွဲနေပါတယ်")
-        audio = pdir(pid)/"audio.mp3"
-        video.extract_audio_mp3(src, str(audio))
-        # 2) script: Groq transcript -> recap; ANY Groq failure -> Gemini listens to audio
-        job.update(progress=15, message="ဇာတ်လမ်း နားထောင်ပြီး script ရေးနေပါတယ်")
-        script = ""
-        try:
-            segs = ai.transcribe_groq(str(audio))
-            source = "\n".join(x["text"] for x in segs if x.get("text"))
-            if not source.strip(): raise ai.AIError("Transcript empty")
-            q = load(pid); q["transcript"] = segs; save(q)
-            script = ai.generate_recap(source, mode=mode)
-        except Exception as groq_err:
-            log.warning("oneclick: Groq path failed (%s); falling back to Gemini audio", groq_err)
-            gemini_audio = audio
-            if audio.stat().st_size > 18 * 1024 * 1024:
-                gemini_audio = pdir(pid)/"audio_small.mp3"
-                video.extract_audio_mp3(src, str(gemini_audio), bitrate="24k")
-            try:
-                script = ai.recap_from_audio(str(gemini_audio), mode=mode)
-            except Exception as gemini_err:
-                raise ai.AIError(
-                    "Script ရေးလို့ မရပါ။ GEMINI_API_KEY မှန်/မမှန်နဲ့ quota ကို စစ်ပြီး ထပ်စမ်းပါ။ "
-                    f"(Groq: {groq_err} | Gemini: {gemini_err})")
-        if not script.strip():
-            raise ai.AIError("Script ရေးလို့ မရပါ။ ထပ်စမ်းကြည့်ပါ။ (Empty script.)")
-        q = load(pid); q["script"] = script; q["status"] = "Ready"; q.pop("last_error", None); save(q)
+        script = generate_script(pid, mode=mode, job=job)
         # 3-5) voice -> subtitles -> render
         voice_subs_render(pid, script, voice, speed, aspect,
                           body.subtitles, body.original_audio, job)
@@ -469,6 +555,7 @@ def oneclick(pid: str, body: OneClickIn):
 class RerenderIn(BaseModel):
     script: str; voice: str = "Thiha"; speed: float = 1.3
     aspect: str = "9:16"; subtitles: bool = True; original_audio: bool = True
+    title: str = ""
 @app.post("/api/projects/{pid}/rerender")
 def rerender(pid: str, body: RerenderIn):
     """Editor: edited script -> new voice + subtitles + MP4 (no AI script step)."""
@@ -484,17 +571,21 @@ def rerender(pid: str, body: RerenderIn):
         q = load(pid); q["script"] = script; q.pop("last_error", None); save(q)
         voice_subs_render(pid, script, voice, speed, aspect,
                           body.subtitles, body.original_audio, job)
+        if (body.title or "").strip():
+            try: thumbnail(pid, ThumbnailIn(title=body.title.strip()[:120], at_seconds=1.0))
+            except Exception: log.warning("auto poster failed", exc_info=True)
+            job.update(progress=100, message="ပြီးပါပြီ")
     return run_job(pid, "rerender", fn)
 
 @app.post("/api/projects/{pid}/caption")
 def caption(pid: str):
     p = load(pid)
     try:
-        caps = ai.generate_captions(p.get("script",""))
+        pack = ai.generate_caption_pack(p.get("script",""))
     except ai.AIError as e:
         raise HTTPException(400, str(e))
-    q = load(pid); q["captions"] = caps; save(q)
-    return {"captions": caps}
+    q = load(pid); q["captions"] = pack["captions"]; q["suggested_title"] = pack["title"]; save(q)
+    return pack
 
 class ThumbnailIn(BaseModel):
     title: str = ""; at_seconds: float = 1.0; style: str = "gold"
